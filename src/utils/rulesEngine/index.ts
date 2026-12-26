@@ -1,15 +1,31 @@
 export * from './types';
+export * from './phase2Types';
 export * from './ruleCategoriesRegistry';
 export * from './piiRedactor';
 export * from './ruleEvaluators';
 export * from './ruleConfigService';
 export * from './rulePreviewEngine';
+export * from './ruleValidator';
+export * from './ruleAuditLogger';
+export * from './ruleToggleService';
+export * from './idempotencyLedger';
+export * from './safeRuleExecutor';
 
+import {
+  createIdempotencyLedger,
+  deriveRulesExecutionIdempotencyKey,
+} from './idempotencyLedger';
+import type {
+  IdempotencyLedgerService,
+  RuleAuditLogger,
+  RuleAuditLoggerOptions,
+} from './phase2Types';
 import {
   redactDiagnosticMessage,
   redactSampleEntry,
   redactValue,
 } from './piiRedactor';
+import { createRuleAuditLogger } from './ruleAuditLogger';
 import {
   getCategory,
   getCategoryParamSchema,
@@ -34,6 +50,13 @@ import {
   validateSafeRegexPattern,
 } from './ruleEvaluators';
 import { previewRules } from './rulePreviewEngine';
+import {
+  createRuleToggleService,
+  type RuleToggleService,
+  type RuleToggleServiceOptions,
+} from './ruleToggleService';
+import { validateRuleConfig, validateRuleSet } from './ruleValidator';
+import { executeRulesSafely } from './safeRuleExecutor';
 import type { RulesEnginePersistenceOptions } from './types';
 
 export interface RulesEngineFacade {
@@ -47,8 +70,13 @@ export interface RulesEngineFacade {
     resetRegistryToDefaults: typeof resetRegistryToDefaults;
   };
   configService: RuleConfigService;
+  toggleService: RuleToggleService;
+  auditLogger: RuleAuditLogger;
+  idempotencyLedger: IdempotencyLedgerService;
   validation: {
     validateRuleConfiguration: typeof validateRuleConfiguration;
+    validateRuleConfig: typeof validateRuleConfig;
+    validateRuleSet: typeof validateRuleSet;
     validateSafeRegexPattern: typeof validateSafeRegexPattern;
     safeRegexTest: typeof safeRegexTest;
     analyzeConflicts: typeof analyzeConflicts;
@@ -65,16 +93,43 @@ export interface RulesEngineFacade {
     redactDiagnosticMessage: typeof redactDiagnosticMessage;
   };
   previewRules: typeof previewRules;
+  executeRulesSafely: typeof executeRulesSafely;
+  deriveIdempotencyKey: typeof deriveRulesExecutionIdempotencyKey;
+}
+
+export interface RulesEngineFacadeOptions extends RulesEnginePersistenceOptions {
+  auditOptions?: Omit<RuleAuditLoggerOptions, 'indexedDB' | 'logger' | 'nowIso'>;
+  toggleOptions?: Omit<RuleToggleServiceOptions, 'configService' | 'auditLogger' | 'indexedDB' | 'logger' | 'nowIso'>;
 }
 
 /**
- * Unified backend facade exposing the Rules Categories Registry, Scoped Config
- * Service, Conflict/DAG Planner, Safe Evaluators, PII Redactor, and Preview Engine.
+ * Unified backend facade exposing Phase 1 & Phase 2 Rules Engine capabilities:
+ * Categories Registry, Scoped Config Service, Strict Pre-Save/Pre-Run Validator,
+ * Optimistic Toggle State Service, Privacy-Safe Audit Logger, Atomic Idempotency
+ * Ledger, Preview Engine, and Safe Rule Execution Engine.
+ *
+ * All execution/preview entrypoints preserve original inputs cleanly via deep freezing
+ * and SHA-256 verification without mutating source files or UI state.
  */
 export function createRulesEngineFacade(
-  options: RulesEnginePersistenceOptions = {}
+  options: RulesEngineFacadeOptions = {}
 ): RulesEngineFacade {
   const configService = createRuleConfigService(options);
+  const auditLogger = createRuleAuditLogger({
+    ...options.auditOptions,
+    indexedDB: options.indexedDB,
+    eventLog: options.logger ? options.logger : undefined,
+    nowIso: options.nowIso,
+  });
+  const toggleService = createRuleToggleService({
+    ...options.toggleOptions,
+    configService,
+    auditLogger,
+    indexedDB: options.indexedDB,
+    logger: options.logger,
+    nowIso: options.nowIso,
+  });
+  const idempotencyLedger = createIdempotencyLedger(options);
 
   return {
     registry: {
@@ -87,8 +142,13 @@ export function createRulesEngineFacade(
       resetRegistryToDefaults,
     },
     configService,
+    toggleService,
+    auditLogger,
+    idempotencyLedger,
     validation: {
       validateRuleConfiguration,
+      validateRuleConfig,
+      validateRuleSet,
       validateSafeRegexPattern,
       safeRegexTest,
       analyzeConflicts,
@@ -105,5 +165,7 @@ export function createRulesEngineFacade(
       redactDiagnosticMessage,
     },
     previewRules,
+    executeRulesSafely,
+    deriveIdempotencyKey: deriveRulesExecutionIdempotencyKey,
   };
 }

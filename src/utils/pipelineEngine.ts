@@ -19,14 +19,26 @@ import type {
 import { computeSha256FromText } from './hash';
 import {
   buildExecutionPlan,
+  executeRulesSafely,
   listCategories,
   previewRules,
+  validateRuleSet,
   type PreviewOptions,
   type PreviewResult,
+  type RuleAuditLogger,
   type RuleCategoryDefinition,
   type RuleConfig,
+  type RuleEngineAuditEvent,
+  type RuleEngineAuditFilter,
   type RuleExecutionPlan,
   type RuleScope,
+  type RuleSetValidationResult,
+  type RuleToggleRequest,
+  type RuleToggleResult,
+  type RuleToggleService,
+  type SafeExecutionContext,
+  type SafeExecutionResult,
+  type SchemaValidationContext,
 } from './rulesEngine';
 
 const NULL_TOKENS = new Set(['null', 'n/a', 'na', 'none', 'nil', 'nan', '??', '?', '--', 'missing', 'undefined']);
@@ -2301,4 +2313,86 @@ export async function previewCleaningPipeline(
 export function getPipelineRuleCategoryMetadata(): RuleCategoryDefinition[] {
   return listCategories();
 }
+
+/**
+ * Adapts CleanData's ColumnSchemaRule[] into a Phase 2 SchemaValidationContext
+ * for strict pre-save, pre-enable, and pre-run schema verification.
+ */
+export function schemaRulesToValidationContext(
+  schema: readonly ColumnSchemaRule[],
+  schemaVersion = 'v1.0.0',
+  compareSchemasReportId: string | null = null
+): SchemaValidationContext {
+  return {
+    schemaVersion,
+    compareSchemasReportId,
+    compareSchemasStatus: compareSchemasReportId ? 'match' : 'none',
+    columns: schema.map((col) => ({
+      column: col.column,
+      dataType: col.expectedType,
+      nullable: !col.required,
+    })),
+  };
+}
+
+/**
+ * Validates CleanData's current CleaningRuleConfig + ColumnSchemaRule[] through
+ * the Phase 2 RuleValidator without mutating pipeline state.
+ */
+export function validatePipelineRules(
+  rules: CleaningRuleConfig,
+  schema: readonly ColumnSchemaRule[],
+  scope?: RuleScope
+): RuleSetValidationResult {
+  const configs = cleaningRulesToRuleConfigs(rules, schema, scope);
+  const schemaContext = schemaRulesToValidationContext(
+    schema,
+    scope?.schemaVersion ?? rules.version
+  );
+  return validateRuleSet(configs, schemaContext);
+}
+
+/**
+ * Invokes atomic, idempotent, non-mutating Safe Rule Execution over a preserved
+ * CleanData dataset while keeping existing runCleaningPipeline behavior intact.
+ */
+export async function executePipelineRulesSafely(
+  dataset: PreservedDataset,
+  rules: CleaningRuleConfig,
+  schema: readonly ColumnSchemaRule[],
+  overrides: Partial<Omit<SafeExecutionContext, 'rules'>> = {}
+): Promise<SafeExecutionResult> {
+  const configs = cleaningRulesToRuleConfigs(rules, schema, overrides.scope);
+  const schemaContext =
+    overrides.schemaContext ??
+    schemaRulesToValidationContext(schema, overrides.scope?.schemaVersion ?? rules.version);
+  return executeRulesSafely(dataset, {
+    ...overrides,
+    rules: configs,
+    schemaContext,
+    ruleSetVersion: overrides.ruleSetVersion ?? rules.version,
+  });
+}
+
+/**
+ * Forwards rule enable/disable requests with optimistic concurrency and
+ * schema-drift re-validation gates through a RuleToggleService instance.
+ */
+export async function togglePipelineRule(
+  toggleService: RuleToggleService,
+  request: RuleToggleRequest
+): Promise<RuleToggleResult> {
+  return toggleService.setRuleEnabled(request);
+}
+
+/**
+ * Queries bounded, PII-redacted Rules Engine audit events through a RuleAuditLogger.
+ */
+export async function queryPipelineAuditEvents(
+  auditLogger: RuleAuditLogger,
+  filter?: RuleEngineAuditFilter
+): Promise<RuleEngineAuditEvent[]> {
+  return auditLogger.listAuditEvents(filter);
+}
+
 
