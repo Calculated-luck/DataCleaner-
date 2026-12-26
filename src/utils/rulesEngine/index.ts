@@ -10,7 +10,14 @@ export * from './ruleAuditLogger';
 export * from './ruleToggleService';
 export * from './idempotencyLedger';
 export * from './safeRuleExecutor';
+export * from './executors';
 
+import {
+  dispatchRuleExecutor,
+  getExecutorForRule,
+  listRegisteredExecutors,
+  requiresFullSliceExecution,
+} from './executors';
 import {
   createIdempotencyLedger,
   deriveRulesExecutionIdempotencyKey,
@@ -87,6 +94,12 @@ export interface RulesEngineFacade {
     evaluateRuleOnRows: typeof evaluateRuleOnRows;
     evaluateExecutionPlan: typeof evaluateExecutionPlan;
   };
+  executors: {
+    dispatchRuleExecutor: typeof dispatchRuleExecutor;
+    getExecutorForRule: typeof getExecutorForRule;
+    listRegisteredExecutors: typeof listRegisteredExecutors;
+    requiresFullSliceExecution: typeof requiresFullSliceExecution;
+  };
   redactor: {
     redactValue: typeof redactValue;
     redactSampleEntry: typeof redactSampleEntry;
@@ -158,6 +171,12 @@ export function createRulesEngineFacade(
     evaluator: {
       evaluateRuleOnRows,
       evaluateExecutionPlan,
+    },
+    executors: {
+      dispatchRuleExecutor,
+      getExecutorForRule,
+      listRegisteredExecutors,
+      requiresFullSliceExecution,
     },
     redactor: {
       redactValue,

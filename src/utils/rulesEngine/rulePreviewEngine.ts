@@ -6,9 +6,10 @@ import {
   createRedactionTracker,
   redactDiagnosticMessage,
   redactSampleEntry,
+  redactValue,
 } from './piiRedactor';
+import { dispatchRuleExecutor } from './executors';
 import { buildExecutionPlan } from './ruleConfigService';
-import { evaluateRuleOnRows } from './ruleEvaluators';
 import type {
   CellDiffRecord,
   PreviewOptions,
@@ -249,8 +250,17 @@ export async function previewRules(
       break;
     }
 
-    const isolatedEval = evaluateRuleOnRows(frozenSampleRows, rule);
-    const cumulativeEval = evaluateRuleOnRows(cumulativeWorkingRows, rule);
+    const execContext = {
+      readOnlyPreview: true,
+      redactionPolicy,
+      redactValue: (val: string, col?: string) =>
+        redactValue(val, col, redactionPolicy).value,
+      deadlineMs: maxDurationMs > 0 ? startTime + maxDurationMs : undefined,
+    };
+    const isolatedExec = await dispatchRuleExecutor(rule, frozenSampleRows, execContext);
+    const cumulativeExec = await dispatchRuleExecutor(rule, cumulativeWorkingRows, execContext);
+    const isolatedEval = { result: isolatedExec.evaluation, nextRows: isolatedExec.nextRows };
+    const cumulativeEval = { result: cumulativeExec.evaluation, nextRows: cumulativeExec.nextRows };
     cumulativeWorkingRows = cloneAndFreeze(cumulativeEval.nextRows);
 
     for (const err of cumulativeEval.result.rowErrors) {

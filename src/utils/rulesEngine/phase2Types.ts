@@ -1,6 +1,12 @@
 import type { ColumnDataType, RawRow } from '../../types/pipeline';
 import type { EventLogger } from '../eventLog';
 import type {
+  AnomalyRecord,
+  DroppedRowRecord,
+  DuplicateGroupAudit,
+  ImputationRecord,
+} from './executors/types';
+import type {
   ConflictReport,
   RedactionPolicy,
   RuleCategoryId,
@@ -274,6 +280,10 @@ export interface SafeExecutionResult {
   validationSummary: RuleSetValidationResult;
   auditEventIds: string[];
   errorMessageRedacted?: string;
+  imputations?: ImputationRecord[];
+  droppedRows?: DroppedRowRecord[];
+  duplicateGroups?: DuplicateGroupAudit[];
+  anomalies?: AnomalyRecord[];
 }
 
 export type RuleEngineAuditEventType =

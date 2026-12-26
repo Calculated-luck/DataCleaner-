@@ -2,16 +2,22 @@ import type { PreservedDataset, RawRow } from '../../types/pipeline';
 import { computeSha256FromBuffer, computeSha256FromText } from '../hash';
 import { createIdempotencyLedger } from './idempotencyLedger';
 import type {
+  AnomalyRecord,
+  DroppedRowRecord,
+  DuplicateGroupAudit,
+  ImputationRecord,
+} from './executors/types';
+import { dispatchRuleExecutor, requiresFullSliceExecution } from './executors';
+import type {
   QuarantinedExecutionRecord,
   RuleExecutionTelemetry,
   SafeExecutionContext,
   SafeExecutionResult,
   SkippedExecutionRecord,
 } from './phase2Types';
-import { redactDiagnosticMessage } from './piiRedactor';
+import { redactDiagnosticMessage, redactValue } from './piiRedactor';
 import { createRuleAuditLogger } from './ruleAuditLogger';
 import { buildExecutionPlan, buildScopeKey } from './ruleConfigService';
-import { evaluateRuleOnRows } from './ruleEvaluators';
 import { validateRuleSet } from './ruleValidator';
 import type { RuleConfig } from './types';
 
@@ -286,6 +292,10 @@ export async function executeRulesSafely(
   const quarantinedRecords: QuarantinedExecutionRecord[] = [];
   const skippedRecords: SkippedExecutionRecord[] = [];
   const telemetry: RuleExecutionTelemetry[] = [];
+  const allImputations: ImputationRecord[] = [];
+  const allDroppedRows: DroppedRowRecord[] = [];
+  const allDuplicateGroups: DuplicateGroupAudit[] = [];
+  const allAnomalies: AnomalyRecord[] = [];
   let totalModifiedCells = 0;
 
   const failAndRollback = async (
@@ -384,8 +394,9 @@ export async function executeRulesSafely(
     }
 
     const rowsBeforeRule = cloneRows(activeRows);
-    const effectiveBatchSize =
-      rule.category === 'deduplication' ? Math.max(1, activeRows.length) : batchSize;
+    const effectiveBatchSize = requiresFullSliceExecution(rule)
+      ? Math.max(1, activeRows.length)
+      : batchSize;
 
     let ruleMatchedRows = 0;
     let ruleMatchedCells = 0;
@@ -399,6 +410,10 @@ export async function executeRulesSafely(
     let ruleSkippedWhole = false;
 
     const nextActiveRows: RawRow[] = [];
+    const ruleImputations: ImputationRecord[] = [];
+    const ruleDroppedRows: DroppedRowRecord[] = [];
+    const ruleDuplicateGroups: DuplicateGroupAudit[] = [];
+    const ruleAnomalies: AnomalyRecord[] = [];
 
     for (let offset = 0; offset < activeRows.length; offset += effectiveBatchSize) {
       if (runContext.abortSignal?.aborted) {
@@ -469,7 +484,22 @@ export async function executeRulesSafely(
         );
       }
 
-      const { result: evalRes, nextRows } = evaluateRuleOnRows(batchSlice, rule);
+      const execOut = await dispatchRuleExecutor(rule, batchSlice, {
+        runId,
+        schemaContext: runContext.schemaContext,
+        errorPolicy,
+        redactionPolicy: runContext.redactionPolicy,
+        redactValue: (val, col) =>
+          redactValue(val, col, runContext.redactionPolicy).value,
+        abortSignal: runContext.abortSignal,
+        nowIso: nowIsoFn,
+      });
+      const evalRes = execOut.evaluation;
+      const nextRows = execOut.nextRows;
+      ruleImputations.push(...execOut.imputations);
+      ruleDroppedRows.push(...execOut.droppedRows);
+      ruleDuplicateGroups.push(...execOut.duplicateGroups);
+      ruleAnomalies.push(...execOut.anomalies);
       batchesProcessed += 1;
 
       const blockedSet = new Set(evalRes.blockedSourceRows);
@@ -672,6 +702,10 @@ export async function executeRulesSafely(
 
     activeRows = nextActiveRows;
     totalModifiedCells += ruleModifiedCells;
+    allImputations.push(...ruleImputations);
+    allDroppedRows.push(...ruleDroppedRows);
+    allDuplicateGroups.push(...ruleDuplicateGroups);
+    allAnomalies.push(...ruleAnomalies);
 
     if (ruleQuarantinedRows > 0) {
       const qEv = await auditLogger.recordAuditEvent({
@@ -682,7 +716,10 @@ export async function executeRulesSafely(
         idempotencyKey,
         severity: 'warning',
         message: `Quarantined ${ruleQuarantinedRows} row(s) under rule "${rule.ruleId}".`,
-        metadata: { quarantinedRows: ruleQuarantinedRows },
+        metadata: {
+          quarantinedRows: ruleQuarantinedRows,
+          anomalyCount: ruleAnomalies.length,
+        },
       });
       auditEventIds.push(qEv.auditId);
     }
@@ -751,6 +788,10 @@ export async function executeRulesSafely(
         quarantinedCount: quarantinedRecords.length,
         skippedCount: skippedRecords.length,
         modifiedCells: totalModifiedCells,
+        imputedCells: allImputations.length,
+        droppedRows: allDroppedRows.length,
+        duplicateGroupCount: allDuplicateGroups.length,
+        anomalyCount: allAnomalies.length,
       },
     });
     auditEventIds.push(summaryEv.auditId);
@@ -779,6 +820,10 @@ export async function executeRulesSafely(
       telemetry,
       validationSummary,
       auditEventIds,
+      imputations: allImputations,
+      droppedRows: allDroppedRows,
+      duplicateGroups: allDuplicateGroups,
+      anomalies: allAnomalies,
     };
 
     await ledger.commitStagedRun({
