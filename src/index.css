@@ -1,0 +1,147 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --canvas-bg: #eef4f7;
+  --text-primary: #0d1b2a;
+  --text-secondary: #3b4f66;
+  --text-muted: #5c7088;
+  --glass-bg: rgba(255, 255, 255, 0.66);
+  --glass-bg-strong: rgba(255, 255, 255, 0.84);
+  --glass-bg-subtle: rgba(255, 255, 255, 0.44);
+  --glass-border: rgba(13, 27, 42, 0.11);
+  --glass-border-highlight: rgba(255, 255, 255, 0.9);
+  --glass-shadow: 0 20px 50px -24px rgba(13, 27, 42, 0.16);
+  --accent-primary: #0d9488;
+  --accent-primary-hover: #0f766e;
+}
+
+.dark {
+  --canvas-bg: #08111e;
+  --text-primary: #f1f6fb;
+  --text-secondary: #c2d1e2;
+  --text-muted: #8fa5be;
+  --glass-bg: rgba(16, 29, 48, 0.58);
+  --glass-bg-strong: rgba(19, 34, 56, 0.82);
+  --glass-bg-subtle: rgba(14, 25, 42, 0.42);
+  --glass-border: rgba(226, 240, 255, 0.14);
+  --glass-border-highlight: rgba(255, 255, 255, 0.12);
+  --glass-shadow: 0 24px 60px -24px rgba(0, 0, 0, 0.65);
+  --accent-primary: #2dd4bf;
+  --accent-primary-hover: #5eead4;
+}
+
+html {
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+  background-color: var(--canvas-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  min-height: 100vh;
+  background-color: var(--canvas-bg);
+  color: var(--text-primary);
+  overflow-x: hidden;
+  transition: background-color 220ms cubic-bezier(0.16, 1, 0.3, 1), color 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.dark body {
+  letter-spacing: 0.008em;
+}
+
+/* Pleasant crystalline ambient canvas backdrop for true glassmorphism depth */
+.ambient-canvas {
+  background:
+    radial-gradient(ellipse 68% 58% at 8% 8%, rgba(20, 184, 166, 0.22), transparent 62%),
+    radial-gradient(ellipse 56% 52% at 92% 14%, rgba(56, 189, 248, 0.22), transparent 62%),
+    radial-gradient(ellipse 62% 56% at 54% 96%, rgba(16, 185, 129, 0.16), transparent 64%),
+    linear-gradient(155deg, #f3f8fb 0%, #e7f0f5 52%, #edf5f3 100%);
+}
+
+.dark .ambient-canvas {
+  background:
+    radial-gradient(ellipse 62% 56% at 10% 8%, rgba(20, 184, 166, 0.22), transparent 60%),
+    radial-gradient(ellipse 58% 52% at 90% 16%, rgba(14, 165, 233, 0.18), transparent 60%),
+    radial-gradient(ellipse 60% 54% at 48% 96%, rgba(16, 185, 129, 0.15), transparent 62%),
+    linear-gradient(160deg, #07101c 0%, #0b1829 52%, #091a24 100%);
+}
+
+/* Frosted glass surface tokens — single-elevation depth */
+.glass-panel {
+  background: var(--glass-bg);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-border-highlight), var(--glass-shadow);
+  backdrop-filter: blur(22px) saturate(145%);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+}
+
+.glass-nav {
+  background: var(--glass-bg-strong);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-border-highlight), 0 12px 32px -18px rgba(13, 27, 42, 0.22);
+  backdrop-filter: blur(24px) saturate(160%);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+}
+
+.glass-subtle {
+  background: var(--glass-bg-subtle);
+  border: 1px solid var(--glass-border);
+  backdrop-filter: blur(14px) saturate(130%);
+  -webkit-backdrop-filter: blur(14px) saturate(130%);
+}
+
+.font-display {
+  font-family: var(--font-display);
+  text-wrap: balance;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom scrollbars for wide data grids */
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.32);
+  border-radius: 9999px;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.26);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+}
