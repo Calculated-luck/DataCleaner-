@@ -1,13 +1,15 @@
 import { useMemo, useState } from 'react';
 import {
   Check,
+  CheckCheck,
   Edit3,
   History,
+  Lock,
   RotateCcw,
   Search,
   ShieldAlert,
-  CheckCheck,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import type {
@@ -18,6 +20,8 @@ import type {
   ProcessedRow,
 } from '../types/pipeline';
 import {
+  evaluateKeepEligibility,
+  getAmbiguousDateOptions,
   ISSUE_CODE_LABEL,
   validateSingleRowValues,
 } from '../utils/pipelineEngine';
@@ -27,13 +31,21 @@ interface DataTablesViewProps {
   processedRows: ProcessedRow[];
   schema: ColumnSchemaRule[];
   rules: CleaningRuleConfig;
+  canUndo: boolean;
+  undoCount: number;
+  lastUndoLabel?: string;
+  onUndo: () => void;
   onHumanDecision: (
     sourceRow: number,
     action: HumanActionType,
     note: string,
     editedValues: Record<string, string> | null
   ) => void;
-  onBulkHumanDecision: (sourceRows: number[], action: 'keep_as_is' | 'exclude' | 'apply_suggestions') => void;
+  onBulkHumanDecision: (
+    sourceRows: number[],
+    action: 'keep_as_is' | 'exclude' | 'apply_suggestions',
+    note?: string
+  ) => void;
   onRestoreRow: (sourceRow: number) => void;
   onInspectLineage: (row: ProcessedRow) => void;
 }
@@ -45,6 +57,10 @@ export function DataTablesView({
   processedRows,
   schema,
   rules,
+  canUndo,
+  undoCount,
+  lastUndoLabel,
+  onUndo,
   onHumanDecision,
   onBulkHumanDecision,
   onRestoreRow,
@@ -59,6 +75,8 @@ export function DataTablesView({
   const [editDraft, setEditDraft] = useState<Record<string, string>>({});
   const [reviewNote, setReviewNote] = useState('');
   const [actionRowNoteId, setActionRowNoteId] = useState<{ row: number; action: 'keep_as_is' | 'exclude' } | null>(null);
+  const [bulkExcludePrompt, setBulkExcludePrompt] = useState(false);
+  const [bulkExcludeNote, setBulkExcludeNote] = useState('');
 
   const quarantinedRows = useMemo(
     () => processedRows.filter((r) => r.status === 'quarantined'),
@@ -133,23 +151,102 @@ export function DataTablesView({
 
   const editValidationIssues = useMemo(() => {
     if (editingRow === null) return [];
-    return validateSingleRowValues(dataset.headers, editDraft, schema, rules);
-  }, [editingRow, editDraft, dataset.headers, schema, rules]);
+    const issues = validateSingleRowValues(dataset.headers, editDraft, schema, rules);
+    const pkCol = rules.primaryKeyColumn;
+    if (pkCol && rules.quarantineDuplicateKeys && dataset.headers.includes(pkCol)) {
+      const draftKey = (editDraft[pkCol] ?? '').trim();
+      if (draftKey) {
+        const others = processedRows
+          .filter(
+            (r) =>
+              r.sourceRow !== editingRow &&
+              r.status !== 'excluded' &&
+              (r.cleanedValues[pkCol] ?? '').trim() === draftKey
+          )
+          .map((r) => r.sourceRow);
+        if (others.length > 0) {
+          issues.push({
+            column: pkCol,
+            code: 'DUPLICATE_KEY',
+            severity: 'invalid',
+            rawValue: draftKey,
+            message: `Duplicate key "${draftKey}" conflicts with row(s) ${others.join(', ')}.`,
+            autoFixable: false,
+          });
+        }
+      }
+    }
+    return issues;
+  }, [editingRow, editDraft, dataset.headers, schema, rules, processedRows]);
+
+  const totalUploaded = dataset.rows.length;
+  const accountedTotal = cleanedRows.length + quarantinedRows.length + excludedRows.length;
+  const isReconciled = accountedTotal === totalUploaded;
+
+  const eligibleBulkKeepRows = useMemo(
+    () => visibleQuarantined.filter((r) => evaluateKeepEligibility(r).canKeep),
+    [visibleQuarantined]
+  );
 
   return (
     <div className="space-y-6 animate-glass-in">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="space-y-1.5">
-          <p className="text-sm sm:text-base font-bold text-teal-700 dark:text-teal-300">
+          <p className="text-sm sm:text-base font-bold text-[#1a73e8] dark:text-[#8ab4f8]">
             Stage 8 · Cleaned vs. quarantine split &amp; human review
           </p>
           <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-950 dark:text-white">
             Review data &amp; quarantine queue
           </h1>
           <p className="text-base text-slate-600 dark:text-slate-300">
-            Doubtful records are never silently deleted. Correct, keep as-is, exclude, or restore — every decision is logged.
+            Doubtful records are never silently deleted. Failing edits stay in Quarantine, duplicate IDs re-check automatically, and every action supports undo.
           </p>
         </div>
+
+        {canUndo && (
+          <button
+            type="button"
+            onClick={onUndo}
+            title={lastUndoLabel ? `Undo: ${lastUndoLabel}` : 'Undo last review action'}
+            className="g-hover-ring g-hover-ring-sm glass-panel rounded-xl px-4 py-2.5 inline-flex items-center gap-2 text-sm font-bold text-slate-950 dark:text-white hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer whitespace-nowrap"
+          >
+            <Undo2 className="h-4 w-4 text-[#1a73e8] dark:text-[#8ab4f8]" aria-hidden="true" />
+            <span>Undo</span>
+            <span className="font-mono text-xs opacity-70">({undoCount})</span>
+          </button>
+        )}
+      </div>
+
+      {/* Live Reconciliation Count Bar: Clean + Quarantined + Excluded = Total */}
+      <div className="glass-subtle rounded-2xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 tabular-nums font-semibold">
+          <span className="text-emerald-700 dark:text-emerald-300">
+            Clean <strong className="font-mono text-base">{cleanedRows.length}</strong>
+          </span>
+          <span className="text-slate-400">+</span>
+          <span className="text-rose-700 dark:text-rose-300">
+            Quarantined <strong className="font-mono text-base">{quarantinedRows.length}</strong>
+          </span>
+          <span className="text-slate-400">+</span>
+          <span className="text-slate-700 dark:text-slate-300">
+            Excluded <strong className="font-mono text-base">{excludedRows.length}</strong>
+          </span>
+          <span className="text-slate-400">=</span>
+          <span className="text-slate-950 dark:text-white">
+            Total <strong className="font-mono text-base">{totalUploaded}</strong>
+          </span>
+        </div>
+        <span
+          className={`font-semibold text-xs ${
+            isReconciled
+              ? 'text-emerald-700 dark:text-emerald-300'
+              : 'text-rose-700 dark:text-rose-300'
+          }`}
+        >
+          {isReconciled
+            ? 'All uploaded rows accounted for · raw file unaltered'
+            : `Count mismatch (${accountedTotal} vs ${totalUploaded})`}
+        </span>
       </div>
 
       {/* Sub-navigation Segmented Tabs + Search Bar */}
@@ -244,28 +341,66 @@ export function DataTablesView({
                 )}
                 <button
                   type="button"
+                  disabled={eligibleBulkKeepRows.length === 0}
+                  title={
+                    eligibleBulkKeepRows.length === 0
+                      ? 'Keep is blocked on rows with missing required fields, out-of-range values, duplicate IDs, or ambiguous dates.'
+                      : `Confirm warnings on ${eligibleBulkKeepRows.length} eligible row(s)`
+                  }
                   onClick={() =>
                     onBulkHumanDecision(
-                      visibleQuarantined.map((r) => r.sourceRow),
+                      eligibleBulkKeepRows.map((r) => r.sourceRow),
                       'keep_as_is'
                     )
                   }
-                  className="g-hover-ring g-hover-ring-sm glass-subtle rounded-xl px-3 py-1.5 text-xs font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                  className="g-hover-ring g-hover-ring-sm glass-subtle rounded-xl px-3 py-1.5 text-xs font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
                 >
-                  Keep all visible
+                  Keep warnings ({eligibleBulkKeepRows.length})
                 </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onBulkHumanDecision(
-                      visibleQuarantined.map((r) => r.sourceRow),
-                      'exclude'
-                    )
-                  }
-                  className="g-hover-ring g-hover-ring-sm rounded-xl border border-[#EA4335]/40 px-3 py-1.5 text-xs font-bold text-[#c5221f] dark:text-[#f28b82] hover:bg-[#EA4335]/12 cursor-pointer whitespace-nowrap"
-                >
-                  Exclude all visible
-                </button>
+                {bulkExcludePrompt ? (
+                  <div className="inline-flex flex-wrap items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={bulkExcludeNote}
+                      onChange={(e) => setBulkExcludeNote(e.target.value)}
+                      placeholder="Exclusion reason…"
+                      className="rounded-lg px-2.5 py-1 text-xs bg-white dark:bg-slate-900 border border-slate-900/20 dark:border-white/20 text-slate-900 dark:text-white w-44"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onBulkHumanDecision(
+                          visibleQuarantined.map((r) => r.sourceRow),
+                          'exclude',
+                          bulkExcludeNote
+                        );
+                        setBulkExcludePrompt(false);
+                        setBulkExcludeNote('');
+                      }}
+                      className="rounded-lg bg-rose-600 hover:bg-rose-700 px-2.5 py-1 text-xs font-bold text-white cursor-pointer"
+                    >
+                      Confirm
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBulkExcludePrompt(false);
+                        setBulkExcludeNote('');
+                      }}
+                      className="rounded-lg px-2 py-1 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-900/10 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setBulkExcludePrompt(true)}
+                    className="g-hover-ring g-hover-ring-sm rounded-xl border border-[#EA4335]/40 px-3 py-1.5 text-xs font-bold text-[#c5221f] dark:text-[#f28b82] hover:bg-[#EA4335]/12 cursor-pointer whitespace-nowrap"
+                  >
+                    Exclude all visible
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -301,6 +436,7 @@ export function DataTablesView({
                     const isEditing = editingRow === row.sourceRow;
                     const notePrompt =
                       actionRowNoteId?.row === row.sourceRow ? actionRowNoteId : null;
+                    const keepInfo = evaluateKeepEligibility(row);
                     return (
                       <tr key={row.sourceRow} className="align-top">
                         <td className="py-3.5 px-4 font-mono font-semibold text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap">
@@ -312,11 +448,19 @@ export function DataTablesView({
                           const hasWarn = cellIssues.some((i) => i.severity === 'warning');
                           const val = row.cleanedValues[h] ?? '';
                           const suggestion = cellIssues.find((i) => i.suggestedValue)?.suggestedValue;
+                          const isAmbiguousDate = cellIssues.some((i) => i.code === 'AMBIGUOUS_DATE');
+                          const dateChoices = isAmbiguousDate
+                            ? getAmbiguousDateOptions(isEditing ? editDraft[h] ?? val : val)
+                            : null;
 
                           if (isEditing) {
                             const draftIssue = editValidationIssues.find((i) => i.column === h);
+                            const editDateChoices =
+                              draftIssue?.code === 'AMBIGUOUS_DATE'
+                                ? getAmbiguousDateOptions(editDraft[h] ?? '')
+                                : dateChoices;
                             return (
-                              <td key={h} className="py-3 px-2 min-w-[140px]">
+                              <td key={h} className="py-3 px-2 min-w-[160px]">
                                 <input
                                   type="text"
                                   value={editDraft[h] ?? ''}
@@ -329,19 +473,41 @@ export function DataTablesView({
                                       : 'border-slate-900/20 dark:border-white/20'
                                   }`}
                                 />
+                                {editDateChoices && (
+                                  <div className="mt-1.5 flex flex-col gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setEditDraft((prev) => ({ ...prev, [h]: editDateChoices.dmyIso }))
+                                      }
+                                      className="text-left rounded-md px-2 py-0.5 text-[11px] font-semibold bg-amber-500/15 text-amber-900 dark:text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+                                    >
+                                      DD/MM → {editDateChoices.dmyIso}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setEditDraft((prev) => ({ ...prev, [h]: editDateChoices.mdyIso }))
+                                      }
+                                      className="text-left rounded-md px-2 py-0.5 text-[11px] font-semibold bg-amber-500/15 text-amber-900 dark:text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+                                    >
+                                      MM/DD → {editDateChoices.mdyIso}
+                                    </button>
+                                  </div>
+                                )}
                                 {suggestion && editDraft[h] !== suggestion && (
                                   <button
                                     type="button"
                                     onClick={() =>
                                       setEditDraft((prev) => ({ ...prev, [h]: suggestion }))
                                     }
-                                    className="mt-1 text-[11px] font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
+                                    className="mt-1 text-[11px] font-semibold text-[#1a73e8] dark:text-[#8ab4f8] hover:underline cursor-pointer"
                                   >
                                     Use {suggestion}
                                   </button>
                                 )}
                                 {draftIssue && (
-                                  <p className="mt-1 text-[11px] text-rose-700 dark:text-rose-300">
+                                  <p className="mt-1 text-[11px] text-rose-700 dark:text-rose-300 leading-snug">
                                     {draftIssue.message}
                                   </p>
                                 )}
@@ -371,11 +537,43 @@ export function DataTablesView({
                                   {cellIssues.map((i) => ISSUE_CODE_LABEL[i.code] || i.code).join(', ')}
                                 </span>
                               )}
+                              {dateChoices && (
+                                <div className="mt-1.5 flex flex-col gap-1 font-sans">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onHumanDecision(
+                                        row.sourceRow,
+                                        'correct',
+                                        `Selected DD/MM/YYYY format (${val} → ${dateChoices.dmyIso})`,
+                                        { ...row.cleanedValues, [h]: dateChoices.dmyIso }
+                                      )
+                                    }
+                                    className="text-left rounded-md px-2 py-0.5 text-[11px] font-semibold bg-white/80 dark:bg-slate-900/70 border border-amber-500/40 text-amber-900 dark:text-amber-200 hover:bg-amber-500/20 cursor-pointer whitespace-nowrap"
+                                  >
+                                    DD/MM → {dateChoices.dmyIso}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onHumanDecision(
+                                        row.sourceRow,
+                                        'correct',
+                                        `Selected MM/DD/YYYY format (${val} → ${dateChoices.mdyIso})`,
+                                        { ...row.cleanedValues, [h]: dateChoices.mdyIso }
+                                      )
+                                    }
+                                    className="text-left rounded-md px-2 py-0.5 text-[11px] font-semibold bg-white/80 dark:bg-slate-900/70 border border-amber-500/40 text-amber-900 dark:text-amber-200 hover:bg-amber-500/20 cursor-pointer whitespace-nowrap"
+                                  >
+                                    MM/DD → {dateChoices.mdyIso}
+                                  </button>
+                                </div>
+                              )}
                             </td>
                           );
                         })}
 
-                        <td className="py-3.5 px-3 min-w-[200px]">
+                        <td className="py-3.5 px-3 min-w-[210px]">
                           <p className="text-xs font-mono font-semibold text-rose-800 dark:text-rose-200">
                             {row.reasonCodes.join(' · ')}
                           </p>
@@ -384,7 +582,7 @@ export function DataTablesView({
                           </p>
                         </td>
 
-                        <td className="py-3.5 px-4 text-right min-w-[210px]">
+                        <td className="py-3.5 px-4 text-right min-w-[230px]">
                           {isEditing ? (
                             <div className="space-y-2 text-left">
                               <input
@@ -394,6 +592,17 @@ export function DataTablesView({
                                 onChange={(e) => setReviewNote(e.target.value)}
                                 className="w-full rounded-lg px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-900/20 dark:border-white/20 text-slate-900 dark:text-white"
                               />
+                              <p
+                                className={`text-[11px] font-medium ${
+                                  editValidationIssues.length === 0
+                                    ? 'text-emerald-700 dark:text-emerald-300'
+                                    : 'text-amber-800 dark:text-amber-300'
+                                }`}
+                              >
+                                {editValidationIssues.length === 0
+                                  ? 'Ready — saving will move this row to Cleaned.'
+                                  : `${editValidationIssues.length} issue(s) remain — saving keeps this row in Quarantine.`}
+                              </p>
                               <div className="flex items-center justify-end gap-2">
                                 <button
                                   type="button"
@@ -406,10 +615,10 @@ export function DataTablesView({
                                 <button
                                   type="button"
                                   onClick={() => saveEdit(row.sourceRow)}
-                                  className="inline-flex items-center gap-1 rounded-lg bg-teal-600 hover:bg-teal-700 dark:bg-teal-400 dark:hover:bg-teal-300 px-3 py-1.5 text-xs font-bold text-white dark:text-slate-950 cursor-pointer"
+                                  className="inline-flex items-center gap-1 rounded-lg bg-[#1a73e8] hover:bg-[#1558b0] dark:bg-[#4285F4] dark:hover:bg-[#5c98f6] px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
                                 >
                                   <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                                  Save fix
+                                  Save &amp; recheck
                                 </button>
                               </div>
                             </div>
@@ -419,7 +628,7 @@ export function DataTablesView({
                                 type="text"
                                 placeholder={
                                   notePrompt.action === 'keep_as_is'
-                                    ? 'Reason to keep as-is…'
+                                    ? 'Confirm why this warning is valid…'
                                     : 'Reason to exclude…'
                                 }
                                 value={reviewNote}
@@ -447,7 +656,7 @@ export function DataTablesView({
                                   className={`rounded-lg px-3 py-1 text-xs font-bold text-white cursor-pointer ${
                                     notePrompt.action === 'exclude'
                                       ? 'bg-rose-600 hover:bg-rose-700'
-                                      : 'bg-teal-600 hover:bg-teal-700'
+                                      : 'bg-[#1a73e8] hover:bg-[#1558b0]'
                                   }`}
                                 >
                                   Confirm
@@ -455,43 +664,55 @@ export function DataTablesView({
                               </div>
                             </div>
                           ) : (
-                            <div className="flex flex-wrap items-center justify-end gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => startEdit(row)}
-                                className="inline-flex items-center gap-1 rounded-lg bg-teal-600 hover:bg-teal-700 dark:bg-teal-400 dark:hover:bg-teal-300 px-2.5 py-1.5 text-xs font-bold text-white dark:text-slate-950 cursor-pointer whitespace-nowrap"
-                              >
-                                <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                                Correct
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  cancelEdit();
-                                  setActionRowNoteId({ row: row.sourceRow, action: 'keep_as_is' });
-                                }}
-                                className="glass-subtle rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-700/70 cursor-pointer whitespace-nowrap"
-                              >
-                                Keep
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  cancelEdit();
-                                  setActionRowNoteId({ row: row.sourceRow, action: 'exclude' });
-                                }}
-                                className="rounded-lg border border-rose-500/35 px-2.5 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-500/12 cursor-pointer whitespace-nowrap"
-                              >
-                                Exclude
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onInspectLineage(row)}
-                                aria-label={`Inspect lineage for row ${row.sourceRow}`}
-                                className="rounded-lg p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-900/10 dark:hover:bg-white/10 cursor-pointer"
-                              >
-                                <History className="h-4 w-4" aria-hidden="true" />
-                              </button>
+                            <div className="space-y-1.5">
+                              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => startEdit(row)}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-[#1a73e8] hover:bg-[#1558b0] dark:bg-[#4285F4] dark:hover:bg-[#5c98f6] px-2.5 py-1.5 text-xs font-bold text-white cursor-pointer whitespace-nowrap"
+                                >
+                                  <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                                  Correct
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={!keepInfo.canKeep}
+                                  title={keepInfo.summaryReason}
+                                  onClick={() => {
+                                    cancelEdit();
+                                    setActionRowNoteId({ row: row.sourceRow, action: 'keep_as_is' });
+                                  }}
+                                  className="glass-subtle inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-700/70 cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
+                                >
+                                  {!keepInfo.canKeep && (
+                                    <Lock className="h-3 w-3 opacity-80" aria-hidden="true" />
+                                  )}
+                                  Keep
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    cancelEdit();
+                                    setActionRowNoteId({ row: row.sourceRow, action: 'exclude' });
+                                  }}
+                                  className="rounded-lg border border-rose-500/35 px-2.5 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-500/12 cursor-pointer whitespace-nowrap"
+                                >
+                                  Exclude
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onInspectLineage(row)}
+                                  aria-label={`Inspect lineage for row ${row.sourceRow}`}
+                                  className="rounded-lg p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-900/10 dark:hover:bg-white/10 cursor-pointer"
+                                >
+                                  <History className="h-4 w-4" aria-hidden="true" />
+                                </button>
+                              </div>
+                              {!keepInfo.canKeep && (
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                                  Keep blocked — {keepInfo.summaryReason}
+                                </p>
+                              )}
                             </div>
                           )}
                         </td>
@@ -569,10 +790,10 @@ export function DataTablesView({
                         <td className="py-3 px-3 text-xs font-semibold whitespace-nowrap">
                           {row.status === 'approved_override' ? (
                             <span className="text-amber-700 dark:text-amber-300">
-                              Approved override
+                              Kept (warning confirmed)
                             </span>
                           ) : changedCols.length > 0 ? (
-                            <span className="text-teal-700 dark:text-teal-300">
+                            <span className="text-emerald-700 dark:text-emerald-300">
                               Cleaned ({changedCols.length} fixed)
                             </span>
                           ) : (

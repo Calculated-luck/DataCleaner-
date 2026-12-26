@@ -5,6 +5,7 @@ import type {
   ColumnDataType,
   ColumnProfile,
   ColumnSchemaRule,
+  ConfirmedWarningRecord,
   DatasetProfile,
   DateDisambiguation,
   HumanActionType,
@@ -969,14 +970,148 @@ export async function runCleaningPipeline(
   };
 }
 
+export const KEEP_BLOCKING_CODES: ReadonlySet<IssueCode> = new Set<IssueCode>([
+  'MISSING_REQUIRED',
+  'OUT_OF_RANGE',
+  'DUPLICATE_KEY',
+  'DUPLICATE_EXACT',
+  'INVALID_TYPE',
+  'INVALID_DATE',
+  'INVALID_EMAIL',
+  'SCHEMA_MISMATCH',
+]);
+
+export const KEEP_CONFIRMABLE_CODES: ReadonlySet<IssueCode> = new Set<IssueCode>([
+  'OCR_TYPO_SUSPECT',
+  'OUTLIER_IQR',
+  'NON_ISO_DATE',
+  'MISSING_OPTIONAL',
+]);
+
+export interface AmbiguousDateChoices {
+  raw: string;
+  dmyIso: string;
+  mdyIso: string;
+}
+
 /**
- * Human-in-the-loop review validation for a manually edited row.
+ * Returns explicit DD/MM/YYYY and MM/DD/YYYY ISO conversions for an ambiguous
+ * numeric date without guessing which one is right.
+ */
+export function getAmbiguousDateOptions(raw: string): AmbiguousDateChoices | null {
+  const s = raw.trim();
+  const match = /^(\d{1,2})[/\-](\d{1,2})[/\-](\d{2,4})$/.exec(s);
+  if (!match) return null;
+  const a = Number(match[1]);
+  const b = Number(match[2]);
+  let y = Number(match[3]);
+  if (y < 100) y += y >= 70 ? 1900 : 2000;
+  if (a > 12 || b > 12) return null;
+  if (!isValidCalendarDate(y, b, a) || !isValidCalendarDate(y, a, b)) return null;
+  return {
+    raw: s,
+    dmyIso: `${y}-${pad2(b)}-${pad2(a)}`,
+    mdyIso: `${y}-${pad2(a)}-${pad2(b)}`,
+  };
+}
+
+export interface KeepEligibility {
+  canKeep: boolean;
+  blockingIssues: CellIssue[];
+  ambiguousDateIssues: CellIssue[];
+  confirmableIssues: CellIssue[];
+  summaryReason: string;
+}
+
+/**
+ * Evaluates whether a quarantined row may be confirmed with "Keep":
+ * - Hard-blocked: missing required, out-of-range, duplicate IDs/exact dups, invalid type/date/email, schema mismatch
+ * - Ambiguous dates: require an explicit DD/MM or MM/DD choice (never blank Keep)
+ * - Allowed: confirmable warnings (e.g., suspected OCR typo that is truly right, IQR outlier, non-ISO date, missing optional)
+ */
+export function evaluateKeepEligibility(row: ProcessedRow): KeepEligibility {
+  const blockingIssues = row.issues.filter((i) => KEEP_BLOCKING_CODES.has(i.code));
+  const ambiguousDateIssues = row.issues.filter((i) => i.code === 'AMBIGUOUS_DATE');
+  const confirmableIssues = row.issues.filter((i) => KEEP_CONFIRMABLE_CODES.has(i.code));
+
+  if (blockingIssues.length > 0 || ambiguousDateIssues.length > 0) {
+    const parts: string[] = [];
+    if (blockingIssues.length > 0) {
+      const labels = Array.from(new Set(blockingIssues.map((i) => ISSUE_CODE_LABEL[i.code] || i.code)));
+      parts.push(`Fix or exclude: ${labels.join(', ')}`);
+    }
+    if (ambiguousDateIssues.length > 0) {
+      parts.push('Choose DD/MM/YYYY or MM/DD/YYYY for ambiguous date');
+    }
+    return {
+      canKeep: false,
+      blockingIssues,
+      ambiguousDateIssues,
+      confirmableIssues,
+      summaryReason: parts.join(' · '),
+    };
+  }
+
+  if (confirmableIssues.length === 0) {
+    return {
+      canKeep: false,
+      blockingIssues: [],
+      ambiguousDateIssues: [],
+      confirmableIssues: [],
+      summaryReason: 'No confirmable warning on this row.',
+    };
+  }
+
+  const labels = Array.from(new Set(confirmableIssues.map((i) => ISSUE_CODE_LABEL[i.code] || i.code)));
+  return {
+    canKeep: true,
+    blockingIssues: [],
+    ambiguousDateIssues: [],
+    confirmableIssues,
+    summaryReason: `Can confirm warning: ${labels.join(', ')}`,
+  };
+}
+
+function computeIqrBounds(
+  rowsValues: Array<Record<string, string>>,
+  schema: ColumnSchemaRule[],
+  rules: CleaningRuleConfig
+): Map<string, { lower: number; upper: number; q1: number; q3: number }> {
+  const iqrBounds = new Map<string, { lower: number; upper: number; q1: number; q3: number }>();
+  if (!rules.detectOutliersIqr) return iqrBounds;
+  for (const colRule of schema) {
+    if (colRule.expectedType !== 'integer' && colRule.expectedType !== 'number') continue;
+    const vals = rowsValues
+      .map((r) => Number((r[colRule.column] ?? '').trim()))
+      .filter((n) => Number.isFinite(n) && (colRule.min === undefined || n >= colRule.min));
+    if (vals.length >= 6) {
+      vals.sort((a, b) => a - b);
+      const q1 = vals[Math.floor((vals.length - 1) * 0.25)];
+      const q3 = vals[Math.floor((vals.length - 1) * 0.75)];
+      const iqr = q3 - q1;
+      if (iqr > 0) {
+        iqrBounds.set(colRule.column, {
+          lower: q1 - 1.5 * iqr,
+          upper: q3 + 1.5 * iqr,
+          q1,
+          q3,
+        });
+      }
+    }
+  }
+  return iqrBounds;
+}
+
+/**
+ * Human-in-the-loop review validation for a single row's cell values.
+ * Note: Cross-row duplicate ID checks are performed by reconcileAllRows().
  */
 export function validateSingleRowValues(
   headers: string[],
   values: Record<string, string>,
   schema: ColumnSchemaRule[],
-  rules: CleaningRuleConfig
+  rules: CleaningRuleConfig,
+  iqrBounds?: Map<string, { lower: number; upper: number; q1: number; q3: number }>
 ): CellIssue[] {
   const issues: CellIssue[] = [];
   for (const column of headers) {
@@ -984,12 +1119,23 @@ export function validateSingleRowValues(
     const val = (values[column] ?? '').trim();
     if (!val || isNullToken(val)) {
       if (colRule?.required) {
+        if (rules.quarantineMissingRequired) {
+          issues.push({
+            column,
+            code: 'MISSING_REQUIRED',
+            severity: 'warning',
+            rawValue: val,
+            message: `Required field "${column}" is missing.`,
+            autoFixable: false,
+          });
+        }
+      } else if (rules.quarantineMissingOptional) {
         issues.push({
           column,
-          code: 'MISSING_REQUIRED',
+          code: 'MISSING_OPTIONAL',
           severity: 'warning',
           rawValue: val,
-          message: `Required field "${column}" is missing.`,
+          message: `Optional field "${column}" is empty.`,
           autoFixable: false,
         });
       }
@@ -998,38 +1144,82 @@ export function validateSingleRowValues(
     if (!colRule) continue;
 
     if (colRule.expectedType === 'integer' || colRule.expectedType === 'number') {
-      const num = Number(val);
-      if (!Number.isFinite(num) || (colRule.expectedType === 'integer' && !Number.isInteger(num))) {
+      const ocr = looksLikeOcrNumber(val);
+      if (ocr.isSuspect && ocr.suggested) {
         issues.push({
           column,
-          code: 'INVALID_TYPE',
-          severity: 'invalid',
+          code: 'OCR_TYPO_SUSPECT',
+          severity: 'warning',
           rawValue: val,
-          message: `Expected ${colRule.expectedType}.`,
-          autoFixable: false,
+          message: `Likely OCR typo "${val}" (did you mean ${ocr.suggested}?). Correct to ${ocr.suggested} or confirm if truly right.`,
+          autoFixable: true,
+          suggestedValue: ocr.suggested,
         });
-      } else if (colRule.min !== undefined && num < colRule.min) {
-        issues.push({
-          column,
-          code: 'OUT_OF_RANGE',
-          severity: 'invalid',
-          rawValue: val,
-          message: `Must be ≥ ${colRule.min}.`,
-          autoFixable: false,
-        });
-      } else if (colRule.max !== undefined && num > colRule.max) {
-        issues.push({
-          column,
-          code: 'OUT_OF_RANGE',
-          severity: 'invalid',
-          rawValue: val,
-          message: `Must be ≤ ${colRule.max}.`,
-          autoFixable: false,
-        });
+      } else {
+        const num = Number(val);
+        if (!Number.isFinite(num) || (colRule.expectedType === 'integer' && !Number.isInteger(num))) {
+          issues.push({
+            column,
+            code: 'INVALID_TYPE',
+            severity: 'invalid',
+            rawValue: val,
+            message: `Expected ${colRule.expectedType} in "${column}", received "${val}".`,
+            autoFixable: false,
+          });
+        } else {
+          if (rules.quarantineOutOfRange) {
+            if (colRule.min !== undefined && num < colRule.min) {
+              issues.push({
+                column,
+                code: 'OUT_OF_RANGE',
+                severity: 'invalid',
+                rawValue: val,
+                message: `Value ${num} is below allowed minimum (${colRule.min}).`,
+                autoFixable: false,
+              });
+            } else if (colRule.max !== undefined && num > colRule.max) {
+              issues.push({
+                column,
+                code: 'OUT_OF_RANGE',
+                severity: 'invalid',
+                rawValue: val,
+                message: `Value ${num} exceeds allowed maximum (${colRule.max}).`,
+                autoFixable: false,
+              });
+            }
+          }
+          const bounds = iqrBounds?.get(column);
+          if (
+            bounds &&
+            (num < bounds.lower || num > bounds.upper) &&
+            (colRule.min === undefined || num >= colRule.min)
+          ) {
+            issues.push({
+              column,
+              code: 'OUTLIER_IQR',
+              severity: 'warning',
+              rawValue: val,
+              message: `Statistical outlier ${num} outside IQR fence [${bounds.lower.toFixed(1)}, ${bounds.upper.toFixed(1)}].`,
+              autoFixable: false,
+            });
+          }
+        }
       }
     } else if (colRule.expectedType === 'date') {
       const parsed = parseDateValue(val, rules.dateDisambiguation);
-      if (parsed.kind === 'ambiguous') {
+      if (parsed.kind === 'parsed' && parsed.iso) {
+        if (!rules.parseUnambiguousDates) {
+          issues.push({
+            column,
+            code: 'NON_ISO_DATE',
+            severity: 'warning',
+            rawValue: val,
+            message: `Date "${val}" is not in ISO YYYY-MM-DD format.`,
+            autoFixable: true,
+            suggestedValue: parsed.iso,
+          });
+        }
+      } else if (parsed.kind === 'ambiguous') {
         issues.push({
           column,
           code: 'AMBIGUOUS_DATE',
@@ -1054,29 +1244,268 @@ export function validateSingleRowValues(
         code: 'INVALID_EMAIL',
         severity: 'invalid',
         rawValue: val,
-        message: 'Enter a valid email address.',
+        message: `"${val}" is not a valid email address.`,
         autoFixable: false,
       });
+    }
+
+    if (colRule.allowedValues && colRule.allowedValues.length > 0) {
+      const allowedLower = colRule.allowedValues.map((v) => v.trim().toLowerCase()).filter(Boolean);
+      if (allowedLower.length > 0 && !allowedLower.includes(val.toLowerCase())) {
+        issues.push({
+          column,
+          code: 'SCHEMA_MISMATCH',
+          severity: 'invalid',
+          rawValue: val,
+          message: `"${val}" is not in allowed list (${colRule.allowedValues.join(', ')}).`,
+          autoFixable: false,
+        });
+      }
+    }
+    if (colRule.pattern && colRule.pattern.trim() !== '') {
+      try {
+        const re = new RegExp(colRule.pattern.trim());
+        if (!re.test(val)) {
+          issues.push({
+            column,
+            code: 'SCHEMA_MISMATCH',
+            severity: 'invalid',
+            rawValue: val,
+            message: `"${val}" does not match pattern /${colRule.pattern.trim()}/.`,
+            autoFixable: false,
+          });
+        }
+      } catch {
+        // ignore invalid user regex gracefully
+      }
     }
   }
   return issues;
 }
 
-export function applyHumanReviewDecision(
-  row: ProcessedRow,
+/**
+ * Re-validates ALL non-excluded rows together, recomputes DUPLICATE_KEY conflicts
+ * across sibling rows, releases rows whose duplicate conflict is gone, and ensures
+ * rows with unresolved errors never leave Quarantine.
+ */
+export function reconcileAllRows(
+  rows: ProcessedRow[],
+  headers: string[],
+  schema: ColumnSchemaRule[],
+  rules: CleaningRuleConfig
+): { rows: ProcessedRow[]; events: AuditEvent[]; releasedDuplicateRows: number[] } {
+  const timestamp = new Date().toISOString();
+  const events: AuditEvent[] = [];
+  const releasedDuplicateRows: number[] = [];
+
+  const activeRows = rows.filter((r) => r.status !== 'excluded');
+  const iqrBounds = computeIqrBounds(
+    activeRows.map((r) => r.cleanedValues),
+    schema,
+    rules
+  );
+
+  // Build primary key occurrence index across all non-excluded rows
+  const pkCol = rules.primaryKeyColumn;
+  const keyOccurrences = new Map<string, number[]>();
+  if (pkCol && rules.quarantineDuplicateKeys && headers.includes(pkCol)) {
+    for (const r of activeRows) {
+      const keyVal = (r.cleanedValues[pkCol] ?? '').trim();
+      if (!keyVal || isNullToken(keyVal)) continue;
+      const list = keyOccurrences.get(keyVal) ?? [];
+      list.push(r.sourceRow);
+      keyOccurrences.set(keyVal, list);
+    }
+  }
+
+  // Exact duplicate check across active rows only when auto-deduplicate is off
+  const exactSigOccurrences = new Map<string, number[]>();
+  if (!rules.deduplicateExactRows) {
+    for (const r of activeRows) {
+      const sig = headers.map((h) => (r.cleanedValues[h] ?? '').trim().toLowerCase()).join('\u001F');
+      const list = exactSigOccurrences.get(sig) ?? [];
+      list.push(r.sourceRow);
+      exactSigOccurrences.set(sig, list);
+    }
+  }
+
+  const nextRows = rows.map((row): ProcessedRow => {
+    if (row.status === 'excluded') {
+      return row;
+    }
+
+    const hadDuplicateKey = row.reasonCodes.includes('DUPLICATE_KEY');
+    const prevStatus = row.status;
+
+    const rawIssues = validateSingleRowValues(headers, row.cleanedValues, schema, rules, iqrBounds);
+
+    // Cross-row exact duplicate detection (if auto-dedupe disabled)
+    if (!rules.deduplicateExactRows) {
+      const sig = headers.map((h) => (row.cleanedValues[h] ?? '').trim().toLowerCase()).join('\u001F');
+      const matching = exactSigOccurrences.get(sig) ?? [];
+      if (matching.length > 1) {
+        const firstOther = matching.find((n) => n !== row.sourceRow);
+        rawIssues.push({
+          column: '*',
+          code: 'DUPLICATE_EXACT',
+          severity: 'invalid',
+          rawValue: `Matches Row ${firstOther}`,
+          message: `Exact duplicate of Row ${firstOther}.`,
+          autoFixable: false,
+        });
+      }
+    }
+
+    // Cross-row duplicate primary key detection
+    if (pkCol && rules.quarantineDuplicateKeys && headers.includes(pkCol)) {
+      const keyVal = (row.cleanedValues[pkCol] ?? '').trim();
+      const rowsWithKey = keyOccurrences.get(keyVal) ?? [];
+      if (keyVal && rowsWithKey.length > 1) {
+        const others = rowsWithKey.filter((rn) => rn !== row.sourceRow);
+        rawIssues.push({
+          column: pkCol,
+          code: 'DUPLICATE_KEY',
+          severity: 'invalid',
+          rawValue: keyVal,
+          message: `Conflicting duplicate key "${keyVal}" also seen in row(s) ${others.join(', ')}.`,
+          autoFixable: false,
+        });
+      }
+    }
+
+    // Suppress ONLY confirmable warnings explicitly confirmed for the exact same cell value
+    const confirmed = row.humanDecision?.confirmedWarnings ?? [];
+    const unresolvedIssues: CellIssue[] = [];
+    let activeConfirmedCount = 0;
+
+    for (const issue of rawIssues) {
+      const currentCellVal =
+        issue.column === '*' ? issue.rawValue : (row.cleanedValues[issue.column] ?? '').trim();
+      const isConfirmed =
+        KEEP_CONFIRMABLE_CODES.has(issue.code) &&
+        confirmed.some(
+          (cw) =>
+            cw.column === issue.column &&
+            cw.code === issue.code &&
+            cw.rawValue.trim() === currentCellVal
+        );
+      if (isConfirmed) {
+        activeConfirmedCount++;
+      } else {
+        unresolvedIssues.push(issue);
+      }
+    }
+
+    const reasonCodes = Array.from(new Set(unresolvedIssues.map((i) => i.code)));
+    const nextStatus =
+      unresolvedIssues.length > 0
+        ? 'quarantined'
+        : activeConfirmedCount > 0
+        ? 'approved_override'
+        : 'cleaned';
+
+    // Keep confirmed warnings only if they still match an active issue
+    const retainedConfirmed: ConfirmedWarningRecord[] = confirmed.filter((cw) =>
+      rawIssues.some((issue) => {
+        const currentCellVal =
+          issue.column === '*' ? issue.rawValue : (row.cleanedValues[issue.column] ?? '').trim();
+        return (
+          KEEP_CONFIRMABLE_CODES.has(issue.code) &&
+          cw.column === issue.column &&
+          cw.code === issue.code &&
+          cw.rawValue.trim() === currentCellVal
+        );
+      })
+    );
+
+    if (prevStatus === 'quarantined' && nextStatus !== 'quarantined' && hadDuplicateKey) {
+      releasedDuplicateRows.push(row.sourceRow);
+      events.push({
+        id: `EV-R-${Date.now().toString(36).toUpperCase()}-${row.sourceRow}`,
+        timestamp,
+        sourceRow: row.sourceRow,
+        column: pkCol || '*',
+        ruleId: 'DUPLICATE_RECHECK',
+        ruleVersion: rules.version,
+        actor: 'system',
+        action: 'SCHEMA_CHECK',
+        beforeValue: 'quarantined (DUPLICATE_KEY)',
+        afterValue: nextStatus,
+        reason: `Duplicate ID conflict resolved — row #${row.sourceRow} re-validated and moved to Cleaned.`,
+        statusAfter: nextStatus,
+      });
+    } else if (prevStatus !== 'quarantined' && nextStatus === 'quarantined') {
+      events.push({
+        id: `EV-Q-${Date.now().toString(36).toUpperCase()}-${row.sourceRow}`,
+        timestamp,
+        sourceRow: row.sourceRow,
+        column: unresolvedIssues.map((i) => i.column).join(', '),
+        ruleId: 'DUPLICATE_RECHECK',
+        ruleVersion: rules.version,
+        actor: 'system',
+        action: 'QUARANTINE',
+        beforeValue: prevStatus,
+        afterValue: 'quarantined',
+        reason: unresolvedIssues.map((i) => i.message).join(' | '),
+        statusAfter: 'quarantined',
+      });
+    }
+
+    const updatedDecision = row.humanDecision
+      ? {
+          ...row.humanDecision,
+          confirmedWarnings: retainedConfirmed.length > 0 ? retainedConfirmed : undefined,
+        }
+      : undefined;
+
+    return {
+      ...row,
+      status: nextStatus,
+      issues: unresolvedIssues,
+      reasonCodes,
+      humanDecision: updatedDecision,
+    };
+  });
+
+  return { rows: nextRows, events, releasedDuplicateRows };
+}
+
+export interface ReviewActionResult {
+  rows: ProcessedRow[];
+  newEvents: AuditEvent[];
+  rejected: boolean;
+  rejectionReason?: string;
+  targetRowAfter: ProcessedRow;
+  releasedDuplicateRows: number[];
+}
+
+/**
+ * Performs a single human review decision (correct, keep_as_is, exclude) and
+ * immediately reconciles all rows so duplicate ID conflicts propagate both ways.
+ */
+export function performReviewAction(
+  allRows: ProcessedRow[],
+  sourceRow: number,
   action: HumanActionType,
   note: string,
   editedValues: Record<string, string> | null,
   headers: string[],
   schema: ColumnSchemaRule[],
   rules: CleaningRuleConfig
-): { updatedRow: ProcessedRow; newEvents: AuditEvent[] } {
+): ReviewActionResult {
+  const row = allRows.find((r) => r.sourceRow === sourceRow);
+  if (!row) {
+    throw new Error(`Row #${sourceRow} not found`);
+  }
+
   const timestamp = new Date().toISOString();
-  const newEvents: AuditEvent[] = [];
+  const baseEvents: AuditEvent[] = [];
+  let updatedTarget: ProcessedRow = row;
 
   if (action === 'exclude') {
-    newEvents.push({
-      id: `EV-H-${Date.now().toString(36).toUpperCase()}`,
+    const cleanNote = note.trim() || 'Excluded during human review';
+    baseEvents.push({
+      id: `EV-H-${Date.now().toString(36).toUpperCase()}-${sourceRow}`,
       timestamp,
       sourceRow: row.sourceRow,
       column: '*',
@@ -1086,110 +1515,343 @@ export function applyHumanReviewDecision(
       action: 'HUMAN_EXCLUDE',
       beforeValue: row.status,
       afterValue: 'excluded',
-      reason: note.trim() || 'Manually excluded during human review.',
+      reason: cleanNote,
       statusAfter: 'excluded',
     });
-    return {
-      updatedRow: {
-        ...row,
-        status: 'excluded',
-        humanDecision: {
-          action: 'exclude',
-          note: note.trim() || 'Excluded during review',
-          timestamp,
-        },
+    updatedTarget = {
+      ...row,
+      status: 'excluded',
+      humanDecision: {
+        action: 'exclude',
+        note: cleanNote,
+        timestamp,
       },
-      newEvents,
     };
-  }
+  } else if (action === 'keep_as_is') {
+    const eligibility = evaluateKeepEligibility(row);
+    if (!eligibility.canKeep) {
+      return {
+        rows: allRows,
+        newEvents: [],
+        rejected: true,
+        rejectionReason: eligibility.summaryReason,
+        targetRowAfter: row,
+        releasedDuplicateRows: [],
+      };
+    }
 
-  if (action === 'keep_as_is') {
-    newEvents.push({
-      id: `EV-H-${Date.now().toString(36).toUpperCase()}`,
+    const confirmedWarnings: ConfirmedWarningRecord[] = eligibility.confirmableIssues.map((i) => ({
+      column: i.column,
+      code: i.code,
+      rawValue: i.column === '*' ? i.rawValue : (row.cleanedValues[i.column] ?? '').trim(),
+    }));
+    const cleanNote =
+      note.trim() ||
+      `Confirmed warning(s): ${eligibility.confirmableIssues.map((i) => ISSUE_CODE_LABEL[i.code] || i.code).join(', ')}`;
+
+    baseEvents.push({
+      id: `EV-H-${Date.now().toString(36).toUpperCase()}-${sourceRow}`,
       timestamp,
       sourceRow: row.sourceRow,
-      column: '*',
+      column: confirmedWarnings.map((w) => w.column).join(', ') || '*',
       ruleId: 'HUMAN_REVIEW',
       ruleVersion: rules.version,
       actor: 'human-review',
       action: 'HUMAN_KEEP',
       beforeValue: row.reasonCodes.join(', ') || 'quarantined',
       afterValue: 'approved_override',
-      reason: note.trim() || 'Approved as-is by human reviewer.',
+      reason: cleanNote,
       statusAfter: 'approved_override',
     });
-    return {
-      updatedRow: {
-        ...row,
-        status: 'approved_override',
-        humanDecision: {
-          action: 'keep_as_is',
-          note: note.trim() || 'Kept as-is after review',
-          timestamp,
-        },
+    updatedTarget = {
+      ...row,
+      humanDecision: {
+        action: 'keep_as_is',
+        note: cleanNote,
+        timestamp,
+        confirmedWarnings,
       },
-      newEvents,
     };
-  }
+  } else {
+    // 'correct': trim edits and parse unambiguous dates without ever guessing ambiguous dates or missing values
+    const prevValues = { ...row.cleanedValues };
+    const nextValues: Record<string, string> = {};
+    headers.forEach((h) => {
+      const colRule = schema.find((s) => s.column === h);
+      const rawEdit = editedValues ? (editedValues[h] ?? '') : (row.cleanedValues[h] ?? '');
+      let val = rules.trimWhitespace ? rawEdit.trim() : rawEdit;
+      if (colRule?.expectedType === 'date' && rules.parseUnambiguousDates && val !== '') {
+        const parsed = parseDateValue(val, rules.dateDisambiguation);
+        if (parsed.kind === 'parsed' && parsed.iso) {
+          val = parsed.iso;
+        }
+      }
+      nextValues[h] = val;
+    });
 
-  // 'correct'
-  const prevValues = { ...row.cleanedValues };
-  const nextValues = editedValues ? { ...editedValues } : { ...row.cleanedValues };
-  // Log every cell changed
-  headers.forEach((h, idx) => {
-    const before = prevValues[h] ?? '';
-    const after = nextValues[h] ?? '';
-    if (before !== after) {
-      newEvents.push({
-        id: `EV-H-${Date.now().toString(36).toUpperCase()}-${idx}`,
+    const cleanNote = note.trim() || 'Corrected manually during quarantine review.';
+    headers.forEach((h, idx) => {
+      const before = prevValues[h] ?? '';
+      const after = nextValues[h] ?? '';
+      if (before !== after) {
+        baseEvents.push({
+          id: `EV-H-${Date.now().toString(36).toUpperCase()}-${sourceRow}-${idx}`,
+          timestamp,
+          sourceRow: row.sourceRow,
+          column: h,
+          ruleId: 'HUMAN_REVIEW',
+          ruleVersion: rules.version,
+          actor: 'human-review',
+          action: 'HUMAN_CORRECT',
+          beforeValue: before,
+          afterValue: after,
+          reason: cleanNote,
+          statusAfter: 'pending_revalidation',
+        });
+      }
+    });
+
+    if (baseEvents.length === 0) {
+      baseEvents.push({
+        id: `EV-H-${Date.now().toString(36).toUpperCase()}-${sourceRow}`,
         timestamp,
         sourceRow: row.sourceRow,
-        column: h,
+        column: '*',
         ruleId: 'HUMAN_REVIEW',
         ruleVersion: rules.version,
         actor: 'human-review',
         action: 'HUMAN_CORRECT',
-        beforeValue: before,
-        afterValue: after,
-        reason: note.trim() || 'Corrected manually during quarantine review.',
-        statusAfter: 'cleaned',
+        beforeValue: 'quarantined',
+        afterValue: 'revalidated',
+        reason: cleanNote,
+        statusAfter: 'pending_revalidation',
       });
     }
-  });
 
-  if (newEvents.length === 0) {
-    newEvents.push({
-      id: `EV-H-${Date.now().toString(36).toUpperCase()}`,
+    updatedTarget = {
+      ...row,
+      cleanedValues: nextValues,
+      humanDecision: {
+        action: 'correct',
+        note: cleanNote,
+        timestamp,
+        previousValues: prevValues,
+        // Preserve any previously confirmed warnings only if their cell values weren't changed
+        confirmedWarnings: row.humanDecision?.confirmedWarnings,
+      },
+    };
+  }
+
+  const intermediateRows = allRows.map((r) => (r.sourceRow === sourceRow ? updatedTarget : r));
+  const reconciled = reconcileAllRows(intermediateRows, headers, schema, rules);
+  const targetRowAfter = reconciled.rows.find((r) => r.sourceRow === sourceRow) ?? updatedTarget;
+
+  // Stamp exact final statusAfter on the edit events for this row
+  const finalizedBaseEvents = baseEvents.map((ev) =>
+    ev.statusAfter === 'pending_revalidation'
+      ? {
+          ...ev,
+          statusAfter: targetRowAfter.status,
+          reason:
+            targetRowAfter.status === 'quarantined'
+              ? `${ev.reason} (Stayed quarantined: ${targetRowAfter.reasonCodes.join(', ')})`
+              : ev.reason,
+        }
+      : ev
+  );
+
+  // Deduplicate releasedDuplicateRows against target itself (only sibling rows)
+  const siblingReleased = reconciled.releasedDuplicateRows.filter((n) => n !== sourceRow);
+
+  return {
+    rows: reconciled.rows,
+    newEvents: [...finalizedBaseEvents, ...reconciled.events],
+    rejected: false,
+    targetRowAfter,
+    releasedDuplicateRows: siblingReleased,
+  };
+}
+
+/**
+ * Legacy single-row wrapper kept for compatibility; always validates strictly
+ * and keeps failing rows in quarantine instead of forcing approved_override.
+ */
+export function applyHumanReviewDecision(
+  row: ProcessedRow,
+  action: HumanActionType,
+  note: string,
+  editedValues: Record<string, string> | null,
+  headers: string[],
+  schema: ColumnSchemaRule[],
+  rules: CleaningRuleConfig
+): { updatedRow: ProcessedRow; newEvents: AuditEvent[]; rejected?: boolean; rejectionReason?: string } {
+  const result = performReviewAction([row], row.sourceRow, action, note, editedValues, headers, schema, rules);
+  return {
+    updatedRow: result.targetRowAfter,
+    newEvents: result.newEvents,
+    rejected: result.rejected,
+    rejectionReason: result.rejectionReason,
+  };
+}
+
+export function performBulkReviewAction(
+  allRows: ProcessedRow[],
+  sourceRows: number[],
+  action: 'keep_as_is' | 'exclude' | 'apply_suggestions',
+  headers: string[],
+  schema: ColumnSchemaRule[],
+  rules: CleaningRuleConfig,
+  note?: string
+): {
+  rows: ProcessedRow[];
+  newEvents: AuditEvent[];
+  touchedCount: number;
+  skippedCount: number;
+  releasedDuplicateRows: number[];
+} {
+  const rowSet = new Set(sourceRows);
+  const timestamp = new Date().toISOString();
+  const baseEvents: AuditEvent[] = [];
+  let touchedCount = 0;
+  let skippedCount = 0;
+
+  const updatedRows = allRows.map((row): ProcessedRow => {
+    if (!rowSet.has(row.sourceRow) || row.status !== 'quarantined') return row;
+
+    if (action === 'apply_suggestions') {
+      const edits: Record<string, string> = { ...row.cleanedValues };
+      let hasFix = false;
+      row.issues.forEach((issue) => {
+        if (issue.suggestedValue && issue.column !== '*') {
+          edits[issue.column] = issue.suggestedValue;
+          hasFix = true;
+        }
+      });
+      if (!hasFix) {
+        skippedCount++;
+        return row;
+      }
+      touchedCount++;
+      const cleanNote = note?.trim() || 'Batch applied suggested fix during review.';
+      headers.forEach((h, idx) => {
+        if ((row.cleanedValues[h] ?? '') !== (edits[h] ?? '')) {
+          baseEvents.push({
+            id: `EV-B-${Date.now().toString(36).toUpperCase()}-${row.sourceRow}-${idx}`,
+            timestamp,
+            sourceRow: row.sourceRow,
+            column: h,
+            ruleId: 'HUMAN_REVIEW',
+            ruleVersion: rules.version,
+            actor: 'human-review',
+            action: 'HUMAN_CORRECT',
+            beforeValue: row.cleanedValues[h] ?? '',
+            afterValue: edits[h] ?? '',
+            reason: cleanNote,
+            statusAfter: 'pending_revalidation',
+          });
+        }
+      });
+      return {
+        ...row,
+        cleanedValues: edits,
+        humanDecision: {
+          action: 'correct',
+          note: cleanNote,
+          timestamp,
+          previousValues: { ...row.cleanedValues },
+          confirmedWarnings: row.humanDecision?.confirmedWarnings,
+        },
+      };
+    }
+
+    if (action === 'keep_as_is') {
+      const eligibility = evaluateKeepEligibility(row);
+      if (!eligibility.canKeep) {
+        skippedCount++;
+        return row;
+      }
+      touchedCount++;
+      const confirmedWarnings: ConfirmedWarningRecord[] = eligibility.confirmableIssues.map((i) => ({
+        column: i.column,
+        code: i.code,
+        rawValue: i.column === '*' ? i.rawValue : (row.cleanedValues[i.column] ?? '').trim(),
+      }));
+      const cleanNote =
+        note?.trim() ||
+        `Batch confirmed warning(s): ${eligibility.confirmableIssues.map((i) => ISSUE_CODE_LABEL[i.code] || i.code).join(', ')}`;
+      baseEvents.push({
+        id: `EV-B-${Date.now().toString(36).toUpperCase()}-${row.sourceRow}`,
+        timestamp,
+        sourceRow: row.sourceRow,
+        column: confirmedWarnings.map((w) => w.column).join(', ') || '*',
+        ruleId: 'HUMAN_REVIEW',
+        ruleVersion: rules.version,
+        actor: 'human-review',
+        action: 'HUMAN_KEEP',
+        beforeValue: row.reasonCodes.join(', ') || 'quarantined',
+        afterValue: 'approved_override',
+        reason: cleanNote,
+        statusAfter: 'approved_override',
+      });
+      return {
+        ...row,
+        humanDecision: {
+          action: 'keep_as_is',
+          note: cleanNote,
+          timestamp,
+          confirmedWarnings,
+        },
+      };
+    }
+
+    // 'exclude'
+    touchedCount++;
+    const cleanNote = note?.trim() || 'Batch excluded during human review.';
+    baseEvents.push({
+      id: `EV-B-${Date.now().toString(36).toUpperCase()}-${row.sourceRow}`,
       timestamp,
       sourceRow: row.sourceRow,
       column: '*',
       ruleId: 'HUMAN_REVIEW',
       ruleVersion: rules.version,
       actor: 'human-review',
-      action: 'HUMAN_CORRECT',
-      beforeValue: 'quarantined',
-      afterValue: 'cleaned',
-      reason: note.trim() || 'Validated and promoted to cleaned dataset.',
-      statusAfter: 'cleaned',
+      action: 'HUMAN_EXCLUDE',
+      beforeValue: row.status,
+      afterValue: 'excluded',
+      reason: cleanNote,
+      statusAfter: 'excluded',
     });
+    return {
+      ...row,
+      status: 'excluded',
+      humanDecision: {
+        action: 'exclude',
+        note: cleanNote,
+        timestamp,
+      },
+    };
+  });
+
+  if (touchedCount === 0) {
+    return { rows: allRows, newEvents: [], touchedCount: 0, skippedCount, releasedDuplicateRows: [] };
   }
 
-  const remainingIssues = validateSingleRowValues(headers, nextValues, schema, rules);
+  const reconciled = reconcileAllRows(updatedRows, headers, schema, rules);
+  const finalizedEvents = baseEvents.map((ev) => {
+    if (ev.statusAfter !== 'pending_revalidation') return ev;
+    const after = reconciled.rows.find((r) => r.sourceRow === ev.sourceRow);
+    return {
+      ...ev,
+      statusAfter: after?.status ?? 'quarantined',
+    };
+  });
+
   return {
-    updatedRow: {
-      ...row,
-      status: remainingIssues.length === 0 ? 'cleaned' : 'approved_override',
-      cleanedValues: nextValues,
-      issues: remainingIssues,
-      reasonCodes: remainingIssues.map((i) => i.code),
-      humanDecision: {
-        action: 'correct',
-        note: note.trim() || 'Corrected and verified',
-        timestamp,
-        previousValues: prevValues,
-      },
-    },
-    newEvents,
+    rows: reconciled.rows,
+    newEvents: [...finalizedEvents, ...reconciled.events],
+    touchedCount,
+    skippedCount,
+    releasedDuplicateRows: reconciled.releasedDuplicateRows.filter((n) => !rowSet.has(n)),
   };
 }
 
@@ -1212,6 +1874,52 @@ export const ISSUE_CODE_LABEL: Record<string, string> = {
   NULL_TOKEN: 'Null placeholder',
 };
 
+export function performRestoreRow(
+  allRows: ProcessedRow[],
+  sourceRow: number,
+  headers: string[],
+  schema: ColumnSchemaRule[],
+  rules: CleaningRuleConfig
+): { rows: ProcessedRow[]; newEvents: AuditEvent[]; targetRowAfter: ProcessedRow } {
+  const row = allRows.find((r) => r.sourceRow === sourceRow);
+  if (!row) {
+    throw new Error(`Row #${sourceRow} not found`);
+  }
+  const timestamp = new Date().toISOString();
+  const intermediateRows = allRows.map((r) =>
+    r.sourceRow === sourceRow
+      ? {
+          ...r,
+          status: 'quarantined' as const,
+          humanDecision: undefined,
+        }
+      : r
+  );
+  const reconciled = reconcileAllRows(intermediateRows, headers, schema, rules);
+  const targetRowAfter = reconciled.rows.find((r) => r.sourceRow === sourceRow) ?? row;
+
+  const restoreEvent: AuditEvent = {
+    id: `EV-U-${Date.now().toString(36).toUpperCase()}-${sourceRow}`,
+    timestamp,
+    sourceRow: row.sourceRow,
+    column: '*',
+    ruleId: 'HUMAN_RESTORE',
+    ruleVersion: rules.version,
+    actor: 'human-review',
+    action: 'SCHEMA_CHECK',
+    beforeValue: row.status,
+    afterValue: targetRowAfter.status,
+    reason: `Restored row #${row.sourceRow} from ${row.status} and re-validated against dataset rules.`,
+    statusAfter: targetRowAfter.status,
+  };
+
+  return {
+    rows: reconciled.rows,
+    newEvents: [restoreEvent, ...reconciled.events],
+    targetRowAfter,
+  };
+}
+
 export function restoreRowToQuarantine(
   row: ProcessedRow,
   rules: CleaningRuleConfig
@@ -1225,7 +1933,7 @@ export function restoreRowToQuarantine(
     ruleId: 'HUMAN_UNDO',
     ruleVersion: rules.version,
     actor: 'human-review',
-    action: 'HUMAN_KEEP',
+    action: 'SCHEMA_CHECK',
     beforeValue: row.status,
     afterValue: 'quarantined',
     reason: 'Restored row back to Quarantine queue for re-review.',

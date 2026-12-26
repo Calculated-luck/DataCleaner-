@@ -86,6 +86,12 @@ export interface CellIssue {
   suggestedValue?: string;
 }
 
+export interface ConfirmedWarningRecord {
+  column: string;
+  code: IssueCode;
+  rawValue: string;
+}
+
 export interface ProcessedRow {
   sourceRow: number;
   status: RowStatus;
@@ -98,6 +104,7 @@ export interface ProcessedRow {
     note: string;
     timestamp: string;
     previousValues?: Record<string, string>;
+    confirmedWarnings?: ConfirmedWarningRecord[];
   };
 }
 

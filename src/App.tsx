@@ -27,15 +27,17 @@ import type {
 import { parseBufferSheet, parseSampleCsv, parseUploadedFile } from './utils/fileParser';
 import { computeSha256FromText } from './utils/hash';
 import {
-  applyHumanReviewDecision,
   buildDefaultRuleConfig,
   clearSavedRuns,
   deleteRulePreset,
   inferSchemaRules,
+  ISSUE_CODE_LABEL,
   loadRulePresets,
   loadSavedRuns,
+  performBulkReviewAction,
+  performRestoreRow,
+  performReviewAction,
   profileDataset,
-  restoreRowToQuarantine,
   runCleaningPipeline,
   savePipelineRun,
   saveRulePreset,
@@ -71,6 +73,15 @@ export default function App() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [reviewHistory, setReviewHistory] = useState<
+    Array<{
+      label: string;
+      rows: ProcessedRow[];
+      auditEvents: AuditEvent[];
+      afterProfile: DatasetProfile | null;
+      summary: PipelineRunSummary;
+    }>
+  >([]);
 
   // Retain raw uploaded workbook buffer for instant multi-sheet switching
   const workbookBufferRef = useRef<{
@@ -121,6 +132,7 @@ export default function App() {
       setProcessedRows(result.processedRows);
       setAuditEvents(result.auditEvents);
       setCurrentRun(result.summary);
+      setReviewHistory([]);
       if (options?.saveSnapshot) {
         const updated = savePipelineRun(result.summary);
         setSavedRuns(updated);
@@ -330,28 +342,26 @@ export default function App() {
     });
   };
 
-  const handleHumanDecision = async (
-    sourceRow: number,
-    action: HumanActionType,
-    note: string,
-    editedValues: Record<string, string> | null
+  const commitReviewState = async (
+    nextRows: ProcessedRow[],
+    nextEvents: AuditEvent[],
+    undoLabel: string
   ) => {
     if (!dataset || !rules || !currentRun) return;
-    const target = processedRows.find((r) => r.sourceRow === sourceRow);
-    if (!target) return;
 
-    const { updatedRow, newEvents } = applyHumanReviewDecision(
-      target,
-      action,
-      note,
-      editedValues,
-      dataset.headers,
-      schema,
-      rules
+    setReviewHistory((prev) =>
+      [
+        ...prev,
+        {
+          label: undoLabel,
+          rows: processedRows,
+          auditEvents,
+          afterProfile,
+          summary: currentRun,
+        },
+      ].slice(-25)
     );
 
-    const nextRows = processedRows.map((r) => (r.sourceRow === sourceRow ? updatedRow : r));
-    const nextEvents = [...auditEvents, ...newEvents];
     const cleanedActive = nextRows.filter(
       (r) => r.status === 'cleaned' || r.status === 'approved_override'
     );
@@ -365,7 +375,7 @@ export default function App() {
       JSON.stringify({
         datasetSha256: dataset.sha256,
         ruleVersion: rules.version,
-        rows: nextRows.map((r) => ({ s: r.sourceRow, st: r.status, cv: r.cleanedValues })),
+        rows: nextRows.map((r) => ({ s: r.sourceRow, st: r.status, cv: r.cleanedValues, rc: r.reasonCodes })),
       })
     );
 
@@ -384,130 +394,127 @@ export default function App() {
     setAuditEvents(nextEvents);
     setAfterProfile(nextAfterProfile);
     setCurrentRun(nextSummary);
+  };
 
-    notify(
-      action === 'correct'
-        ? `Row #${sourceRow} corrected & logged to audit trail.`
-        : action === 'keep_as_is'
-        ? `Row #${sourceRow} approved as-is & logged.`
-        : `Row #${sourceRow} excluded & logged.`
+  const handleUndoReviewAction = () => {
+    if (reviewHistory.length === 0) return;
+    const last = reviewHistory[reviewHistory.length - 1];
+    setReviewHistory((prev) => prev.slice(0, -1));
+    setProcessedRows(last.rows);
+    setAuditEvents(last.auditEvents);
+    setAfterProfile(last.afterProfile);
+    setCurrentRun(last.summary);
+    notify(`Undid: ${last.label}.`);
+  };
+
+  const handleHumanDecision = async (
+    sourceRow: number,
+    action: HumanActionType,
+    note: string,
+    editedValues: Record<string, string> | null
+  ) => {
+    if (!dataset || !rules || !currentRun) return;
+    const result = performReviewAction(
+      processedRows,
+      sourceRow,
+      action,
+      note,
+      editedValues,
+      dataset.headers,
+      schema,
+      rules
     );
+
+    if (result.rejected) {
+      notify(`Keep blocked on Row #${sourceRow}: ${result.rejectionReason}`);
+      return;
+    }
+
+    const undoLabel =
+      action === 'correct'
+        ? `Edit row #${sourceRow}`
+        : action === 'keep_as_is'
+        ? `Keep row #${sourceRow}`
+        : `Exclude row #${sourceRow}`;
+
+    await commitReviewState(result.rows, [...auditEvents, ...result.newEvents], undoLabel);
+
+    const releasedNote =
+      result.releasedDuplicateRows.length > 0
+        ? ` Released duplicate row${result.releasedDuplicateRows.length === 1 ? '' : 's'} #${result.releasedDuplicateRows.join(', #')} to Cleaned.`
+        : '';
+
+    if (action === 'correct') {
+      if (result.targetRowAfter.status === 'quarantined') {
+        const remainingLabels = result.targetRowAfter.reasonCodes
+          .map((c) => ISSUE_CODE_LABEL[c] || c)
+          .join(', ');
+        notify(`Row #${sourceRow} updated, stayed in Quarantine (${remainingLabels}).${releasedNote}`);
+      } else {
+        notify(`Row #${sourceRow} passed validation and moved to Cleaned.${releasedNote}`);
+      }
+    } else if (action === 'keep_as_is') {
+      notify(`Row #${sourceRow} warning confirmed and moved to Cleaned.${releasedNote}`);
+    } else {
+      notify(`Row #${sourceRow} moved to Excluded with reason.${releasedNote}`);
+    }
   };
 
   const handleBulkHumanDecision = async (
     sourceRows: number[],
-    action: 'keep_as_is' | 'exclude' | 'apply_suggestions'
+    action: 'keep_as_is' | 'exclude' | 'apply_suggestions',
+    note?: string
   ) => {
     if (!dataset || !rules || !currentRun || sourceRows.length === 0) return;
-    const rowSet = new Set(sourceRows);
-    const addedEvents: AuditEvent[] = [];
-    let touched = 0;
-
-    const nextRows = processedRows.map((row) => {
-      if (!rowSet.has(row.sourceRow) || row.status !== 'quarantined') return row;
-      if (action === 'apply_suggestions') {
-        const edits: Record<string, string> = { ...row.cleanedValues };
-        let hasFix = false;
-        row.issues.forEach((issue) => {
-          if (issue.suggestedValue && issue.column !== '*') {
-            edits[issue.column] = issue.suggestedValue;
-            hasFix = true;
-          }
-        });
-        if (!hasFix) return row;
-        touched++;
-        const { updatedRow, newEvents } = applyHumanReviewDecision(
-          row,
-          'correct',
-          'Batch applied suggested fix during review.',
-          edits,
-          dataset.headers,
-          schema,
-          rules
-        );
-        addedEvents.push(...newEvents);
-        return updatedRow;
-      }
-
-      touched++;
-      const { updatedRow, newEvents } = applyHumanReviewDecision(
-        row,
-        action,
-        action === 'keep_as_is'
-          ? 'Batch kept as-is during human review.'
-          : 'Batch excluded during human review.',
-        null,
-        dataset.headers,
-        schema,
-        rules
-      );
-      addedEvents.push(...newEvents);
-      return updatedRow;
-    });
-
-    if (touched === 0) return;
-    const nextEvents = [...auditEvents, ...addedEvents];
-    const cleanedActive = nextRows.filter(
-      (r) => r.status === 'cleaned' || r.status === 'approved_override'
-    );
-    const nextAfterProfile = profileDataset(
+    const result = performBulkReviewAction(
+      processedRows,
+      sourceRows,
+      action,
       dataset.headers,
-      cleanedActive.map((r) => r.cleanedValues),
       schema,
-      rules
+      rules,
+      note
     );
-    const fingerprint = await computeSha256FromText(
-      JSON.stringify({
-        datasetSha256: dataset.sha256,
-        ruleVersion: rules.version,
-        rows: nextRows.map((r) => ({ s: r.sourceRow, st: r.status, cv: r.cleanedValues })),
-      })
+
+    if (result.touchedCount === 0) {
+      if (action === 'keep_as_is') {
+        notify('No visible rows can be kept unchanged — fix blocking errors or choose ambiguous date formats first.');
+      }
+      return;
+    }
+
+    const undoLabel =
+      action === 'apply_suggestions'
+        ? `Apply fixes (${result.touchedCount} rows)`
+        : action === 'keep_as_is'
+        ? `Keep warnings (${result.touchedCount} rows)`
+        : `Exclude (${result.touchedCount} rows)`;
+
+    await commitReviewState(result.rows, [...auditEvents, ...result.newEvents], undoLabel);
+
+    const skippedNote = result.skippedCount > 0 ? ` (${result.skippedCount} skipped)` : '';
+    const releasedNote =
+      result.releasedDuplicateRows.length > 0
+        ? ` Released duplicate row${result.releasedDuplicateRows.length === 1 ? '' : 's'} #${result.releasedDuplicateRows.join(', #')}.`
+        : '';
+    notify(
+      `Updated ${result.touchedCount} row${result.touchedCount === 1 ? '' : 's'}${skippedNote}.${releasedNote}`
     );
-    setProcessedRows(nextRows);
-    setAuditEvents(nextEvents);
-    setAfterProfile(nextAfterProfile);
-    setCurrentRun({
-      ...currentRun,
-      outputFingerprint: fingerprint,
-      cleanedCount: nextRows.filter((r) => r.status === 'cleaned').length,
-      quarantinedCount: nextRows.filter((r) => r.status === 'quarantined').length,
-      excludedCount: nextRows.filter((r) => r.status === 'excluded').length,
-      overrideCount: nextRows.filter((r) => r.status === 'approved_override').length,
-      auditEventCount: nextEvents.length,
-      afterCompletenessPct: nextAfterProfile.completenessPct,
-    });
-    notify(`Updated ${touched} row${touched === 1 ? '' : 's'} & recorded audit events.`);
   };
 
   const handleRestoreRow = async (sourceRow: number) => {
     if (!dataset || !rules || !currentRun) return;
-    const target = processedRows.find((r) => r.sourceRow === sourceRow);
-    if (!target) return;
-    const { updatedRow, newEvent } = restoreRowToQuarantine(target, rules);
-    const nextRows = processedRows.map((r) => (r.sourceRow === sourceRow ? updatedRow : r));
-    const nextEvents = [...auditEvents, newEvent];
-    const cleanedActive = nextRows.filter(
-      (r) => r.status === 'cleaned' || r.status === 'approved_override'
+    const result = performRestoreRow(processedRows, sourceRow, dataset.headers, schema, rules);
+    await commitReviewState(
+      result.rows,
+      [...auditEvents, ...result.newEvents],
+      `Restore row #${sourceRow}`
     );
-    const nextAfterProfile = profileDataset(
-      dataset.headers,
-      cleanedActive.map((r) => r.cleanedValues),
-      schema,
-      rules
+    notify(
+      result.targetRowAfter.status === 'cleaned'
+        ? `Restored row #${sourceRow} — passed validation and moved to Cleaned.`
+        : `Restored row #${sourceRow} to Quarantine and re-checked all rows.`
     );
-    setProcessedRows(nextRows);
-    setAuditEvents(nextEvents);
-    setAfterProfile(nextAfterProfile);
-    setCurrentRun({
-      ...currentRun,
-      cleanedCount: nextRows.filter((r) => r.status === 'cleaned').length,
-      quarantinedCount: nextRows.filter((r) => r.status === 'quarantined').length,
-      excludedCount: nextRows.filter((r) => r.status === 'excluded').length,
-      overrideCount: nextRows.filter((r) => r.status === 'approved_override').length,
-      auditEventCount: nextEvents.length,
-      afterCompletenessPct: nextAfterProfile.completenessPct,
-    });
-    notify(`Restored row #${sourceRow} back to Quarantine.`);
   };
 
   const handleSavePreset = (name: string) => {
@@ -710,7 +717,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('home')}
-            className="font-display text-2xl sm:text-[1.75rem] font-extrabold tracking-tight text-slate-950 dark:text-white cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#4285F4] rounded-md"
+            className="font-display text-2xl sm:text-[1.75rem] font-extrabold tracking-tight text-text cursor-pointer whitespace-nowrap shrink-0 rounded-md"
           >
             Clean<span className="prism-text">Data</span>
           </button>
@@ -729,8 +736,8 @@ export default function App() {
                   onClick={() => setActiveTab(tab.id)}
                   className={`g-hover-ring g-hover-ring-sm rounded-xl px-4 py-2 text-sm font-bold transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
                     active
-                      ? 'bg-[#1a73e8] text-white dark:bg-[#4285F4] dark:text-white shadow-sm'
-                      : 'text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
+                      ? 'bg-primary text-on-primary shadow-sm'
+                      : 'text-text-muted hover:text-text hover:bg-surface-raised'
                   }`}
                 >
                   {tab.label}
@@ -758,8 +765,8 @@ export default function App() {
                 onClick={() => setActiveTab(tab.id)}
                 className={`g-hover-ring g-hover-ring-sm rounded-lg px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   active
-                    ? 'bg-[#1a73e8] text-white dark:bg-[#4285F4] dark:text-white'
-                    : 'text-slate-700 dark:text-slate-300'
+                    ? 'bg-primary text-on-primary'
+                    : 'text-text-muted hover:text-text'
                 }`}
               >
                 {tab.label}
@@ -849,11 +856,15 @@ export default function App() {
             processedRows={processedRows}
             schema={schema}
             rules={rules}
+            canUndo={reviewHistory.length > 0}
+            undoCount={reviewHistory.length}
+            lastUndoLabel={reviewHistory[reviewHistory.length - 1]?.label}
+            onUndo={handleUndoReviewAction}
             onHumanDecision={(rowNum, action, note, edited) => {
               void handleHumanDecision(rowNum, action, note, edited);
             }}
-            onBulkHumanDecision={(rowNums, action) => {
-              void handleBulkHumanDecision(rowNums, action);
+            onBulkHumanDecision={(rowNums, action, note) => {
+              void handleBulkHumanDecision(rowNums, action, note);
             }}
             onRestoreRow={(rowNum) => {
               void handleRestoreRow(rowNum);
@@ -885,8 +896,8 @@ export default function App() {
 
       {/* Quiet Editorial Footer */}
       <footer className="relative z-10 px-4 sm:px-6 pb-8 pt-2 no-print">
-        <div className="mx-auto max-w-[1380px] border-t border-slate-900/10 dark:border-white/10 pt-5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-400">
-          <p className="font-semibold text-slate-800 dark:text-slate-200">
+        <div className="mx-auto max-w-[1380px] border-t border-border pt-5 flex flex-wrap items-center justify-between gap-3 text-xs text-text-muted">
+          <p className="font-semibold text-text">
             CleanData · Clean Data. Transparent Decisions. Trustworthy Insights.
           </p>
           <p>
@@ -908,9 +919,9 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-50 glass-nav rounded-2xl px-4 py-3 flex items-center gap-2.5 text-sm font-semibold text-slate-950 dark:text-white max-w-md no-print"
+          className="fixed bottom-5 right-5 z-50 glass-nav rounded-2xl px-4 py-3 flex items-center gap-2.5 text-sm font-semibold text-text max-w-md no-print"
         >
-          <CheckCircle2 className="h-4 w-4 text-[#34A853] shrink-0" aria-hidden="true" />
+          <CheckCircle2 className="h-4 w-4 text-success shrink-0" aria-hidden="true" />
           <span>{toast}</span>
         </div>
       )}
