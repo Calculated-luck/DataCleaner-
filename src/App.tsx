@@ -42,6 +42,7 @@ import {
   savePipelineRun,
   saveRulePreset,
 } from './utils/pipelineEngine';
+import { preserveUploadedFile } from './utils/preserveUploadedFile';
 
 const NAV_TABS: Array<{ id: WorkspaceTab; label: string }> = [
   { id: 'upload', label: 'Upload' },
@@ -72,6 +73,8 @@ export default function App() {
   const [lineageRow, setLineageRow] = useState<ProcessedRow | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [preservationWarning, setPreservationWarning] = useState<string | null>(null);
+  const [preservedListVersion, setPreservedListVersion] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
   const [reviewHistory, setReviewHistory] = useState<
     Array<{
@@ -215,6 +218,7 @@ export default function App() {
 
   const handleUploadFile = async (file: File) => {
     setUploadError(null);
+    setPreservationWarning(null);
     setIsProcessing(true);
     try {
       const parsed = await parseUploadedFile(file);
@@ -227,6 +231,30 @@ export default function App() {
         );
         return;
       }
+
+      // Preserve the exact original Blob in IndexedDB ONLY after validation passes
+      let preserveNote = 'original preserved in browser storage';
+      let warningText: string | null = null;
+      try {
+        const preserved = await preserveUploadedFile(file, {
+          sanitizedName: parsed.fileName,
+          extension: parsed.extension,
+          mimeType: file.type,
+          checksumSha256: parsed.sha256,
+        });
+        setPreservedListVersion((v) => v + 1);
+        preserveNote = preserved.deduplicated
+          ? 'identical original already preserved (no duplicate copy written)'
+          : 'original preserved & checksum-verified in browser storage';
+      } catch (err) {
+        warningText =
+          err instanceof Error
+            ? err.message
+            : 'Browser storage is unavailable or full. Cleaning continued, but the original file was not saved.';
+        setPreservationWarning(warningText);
+        preserveNote = 'warning: original could not be saved locally';
+      }
+
       if (parsed.workbookBuffer) {
         workbookBufferRef.current = {
           buffer: parsed.workbookBuffer,
@@ -258,7 +286,7 @@ export default function App() {
       setRules(defaultRules);
       await executePipeline(ds, inferred, defaultRules, {
         saveSnapshot: true,
-        notifyText: `Uploaded ${ds.fileName} (${ds.rows.length} rows) — original preserved.`,
+        notifyText: `Uploaded ${ds.fileName} (${ds.rows.length} rows) — ${preserveNote}.`,
       });
     } catch (err) {
       setUploadError(
@@ -765,6 +793,7 @@ export default function App() {
             isProcessing={isProcessing}
             uploadError={uploadError}
             onUploadError={setUploadError}
+            preservationWarning={preservationWarning}
           />
         )}
 
@@ -846,6 +875,8 @@ export default function App() {
             run={currentRun}
             processedRows={processedRows}
             auditEvents={auditEvents}
+            preservedListVersion={preservedListVersion}
+            preservationWarning={preservationWarning}
             onNotify={notify}
           />
         )}

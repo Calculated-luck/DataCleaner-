@@ -17,6 +17,7 @@ import {
 } from '../utils/fileParser';
 import { sanitizeDownloadBaseName } from '../utils/fileValidation';
 import { shortHash } from '../utils/hash';
+import { PreservedOriginalsList } from './PreservedOriginalsList';
 import { Button, PageHeader } from './ui';
 
 interface ExportReportViewProps {
@@ -24,6 +25,8 @@ interface ExportReportViewProps {
   run: PipelineRunSummary;
   processedRows: ProcessedRow[];
   auditEvents: AuditEvent[];
+  preservedListVersion?: number;
+  preservationWarning?: string | null;
   onNotify: (msg: string) => void;
 }
 
@@ -32,6 +35,8 @@ export function ExportReportView({
   run,
   processedRows,
   auditEvents,
+  preservedListVersion = 0,
+  preservationWarning = null,
   onNotify,
 }: ExportReportViewProps) {
   const baseName = sanitizeDownloadBaseName(dataset.fileName);
@@ -375,6 +380,13 @@ export function ExportReportView({
           </button>
         </div>
       </section>
+
+      {/* Browser-Stored Preserved Original Files (IndexedDB, max 5) */}
+      <PreservedOriginalsList
+        refreshVersion={preservedListVersion}
+        preservationWarning={preservationWarning}
+        onNotify={onNotify}
+      />
 
       {/* Live Printable Report Preview */}
       <section className="glass-panel rounded-3xl p-6 sm:p-8 space-y-5">

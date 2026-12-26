@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Check,
   CheckCircle2,
@@ -31,6 +32,7 @@ interface UploadStageProps {
   isProcessing: boolean;
   uploadError: string | null;
   onUploadError?: (msg: string | null) => void;
+  preservationWarning?: string | null;
 }
 
 const QUALITY_FAILURES = [
@@ -55,6 +57,7 @@ export function UploadStage({
   isProcessing,
   uploadError,
   onUploadError,
+  preservationWarning,
 }: UploadStageProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -279,6 +282,18 @@ export function UploadStage({
               className="rounded-xl border border-danger/40 bg-danger/10 px-4 py-3 text-sm font-semibold text-danger"
             >
               {uploadError}
+            </div>
+          )}
+
+          {preservationWarning && (
+            <div
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+              className="rounded-xl border border-attention/40 bg-attention/10 px-4 py-3 flex items-start gap-2 text-sm font-semibold text-attention"
+            >
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{preservationWarning}</span>
             </div>
           )}
 
