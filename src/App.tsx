@@ -52,6 +52,7 @@ import {
   restoreSnapshot,
   type SnapshotRecord,
 } from './utils/snapshotTimeline';
+import { buildPipelineVisualizationPayload } from './utils/visualizationSelector';
 
 const NAV_TABS: Array<{ id: WorkspaceTab; label: string }> = [
   { id: 'upload', label: 'Upload' },
@@ -732,6 +733,25 @@ export default function App() {
     [processedRows]
   );
 
+  const visualizationPayload = useMemo(() => {
+    const previousRun =
+      currentRun
+        ? savedRuns.find((r) => r.runId !== currentRun.runId) ?? null
+        : savedRuns[1] ?? null;
+    return buildPipelineVisualizationPayload({
+      rawRows: dataset?.rows,
+      processedRows,
+      activeRules: rules,
+      beforeProfile,
+      afterProfile,
+      checksumSha256: dataset?.sha256,
+      latestRun: currentRun ?? savedRuns[0] ?? null,
+      previousRun,
+      isLoading: isProcessing,
+      headers: dataset?.headers,
+    });
+  }, [dataset, processedRows, rules, beforeProfile, afterProfile, currentRun, savedRuns, isProcessing]);
+
   const quarantineCount = rowSplitCounts.quarantined;
 
   const stages: PipelineStageInfo[] = useMemo(() => {
@@ -921,14 +941,12 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'profile' && dataset && beforeProfile && afterProfile && (
+        {activeTab === 'profile' && dataset && beforeProfile && (
           <ProfileAndSchemaView
             dataset={dataset}
             beforeProfile={beforeProfile}
-            afterProfile={afterProfile}
             schema={schema}
-            isDark={isDark}
-            rowSplitCounts={rowSplitCounts}
+            visualizationPayload={visualizationPayload}
             onUpdateSchema={handleUpdateSchema}
             onResetSchema={handleResetSchema}
             onRerunPipeline={() => {

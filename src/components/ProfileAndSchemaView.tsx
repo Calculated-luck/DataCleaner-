@@ -1,22 +1,7 @@
-import { useMemo } from 'react';
 import {
   ArrowRight,
-  BarChart3,
   RefreshCw,
 } from 'lucide-react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  Legend,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import type {
   ColumnDataType,
   ColumnSchemaRule,
@@ -24,16 +9,15 @@ import type {
   PreservedDataset,
   TextCasingMode,
 } from '../types/pipeline';
-import { ISSUE_CODE_LABEL } from '../utils/pipelineEngine';
+import type { PipelineVisualizationPayload } from '../utils/visualizationSelector';
+import { PipelineVisualizationsSection } from './PipelineVisualizationsSection';
 import { Button, PageHeader } from './ui';
 
 interface ProfileAndSchemaViewProps {
   dataset: PreservedDataset;
   beforeProfile: DatasetProfile;
-  afterProfile: DatasetProfile;
   schema: ColumnSchemaRule[];
-  isDark: boolean;
-  rowSplitCounts: { cleaned: number; override: number; quarantined: number; excluded: number };
+  visualizationPayload: PipelineVisualizationPayload;
   onUpdateSchema: (next: ColumnSchemaRule[]) => void;
   onResetSchema: () => void;
   onRerunPipeline: () => void;
@@ -51,66 +35,18 @@ const CASING_MODES: Array<{ value: TextCasingMode; label: string }> = [
 export function ProfileAndSchemaView({
   dataset,
   beforeProfile,
-  afterProfile,
   schema,
-  isDark,
-  rowSplitCounts,
+  visualizationPayload,
   onUpdateSchema,
   onResetSchema,
   onRerunPipeline,
   onProceedToRules,
 }: ProfileAndSchemaViewProps) {
-  const issueChartData = useMemo(() => {
-    return Object.entries(beforeProfile.issueCountsByCode)
-      .map(([code, count]) => ({
-        code,
-        label: ISSUE_CODE_LABEL[code] || code,
-        count,
-        isInvalid: [
-          'DUPLICATE_EXACT',
-          'DUPLICATE_KEY',
-          'INVALID_TYPE',
-          'OCR_TYPO_SUSPECT',
-          'OUT_OF_RANGE',
-          'INVALID_DATE',
-          'INVALID_EMAIL',
-        ].includes(code),
-      }))
-      .sort((a, b) => b.count - a.count);
-  }, [beforeProfile]);
-
-  const completenessData = useMemo(() => {
-    return beforeProfile.columns.map((beforeCol) => {
-      const afterCol = afterProfile.columns.find((c) => c.column === beforeCol.column);
-      return {
-        column: beforeCol.column,
-        before: Number((100 - beforeCol.missingPct).toFixed(1)),
-        after: Number((100 - (afterCol?.missingPct ?? beforeCol.missingPct)).toFixed(1)),
-      };
-    });
-  }, [beforeProfile, afterProfile]);
-
   const updateCol = (column: string, patch: Partial<ColumnSchemaRule>) => {
     onUpdateSchema(
       schema.map((s) => (s.column === column ? { ...s, ...patch } : s))
     );
   };
-
-  const axisColor = isDark ? '#b6c9de' : '#3b4f66';
-  const gridColor = isDark ? 'rgba(226, 240, 255, 0.12)' : 'rgba(13, 27, 42, 0.08)';
-  const tooltipBg = isDark ? 'rgba(15, 29, 48, 0.94)' : 'rgba(255, 255, 255, 0.96)';
-  const tooltipBorder = isDark ? 'rgba(226, 240, 255, 0.18)' : 'rgba(13, 27, 42, 0.12)';
-
-  const splitData = useMemo(
-    () =>
-      [
-        { name: 'Cleaned', value: rowSplitCounts.cleaned, color: '#34A853' },
-        { name: 'Override', value: rowSplitCounts.override, color: '#4285F4' },
-        { name: 'Quarantined', value: rowSplitCounts.quarantined, color: '#EA4335' },
-        { name: 'Excluded', value: rowSplitCounts.excluded, color: isDark ? '#94a3b8' : '#64748b' },
-      ].filter((d) => d.value > 0),
-    [rowSplitCounts, isDark]
-  );
 
   return (
     <div className="space-y-8 animate-glass-in">
@@ -137,202 +73,8 @@ export function ProfileAndSchemaView({
         }
       />
 
-      {/* Big Bold KPI Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="glass-panel rounded-2xl p-5 space-y-1">
-          <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">Source records</p>
-          <p className="font-display text-4xl font-extrabold text-slate-950 dark:text-white tabular-nums">
-            {beforeProfile.rowCount}
-          </p>
-          <p className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-            {beforeProfile.columnCount} columns · {beforeProfile.totalCells} cells
-          </p>
-        </div>
-
-        <div className="glass-panel rounded-2xl p-5 space-y-1">
-          <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">Completeness</p>
-          <p className="font-display text-4xl font-extrabold text-teal-700 dark:text-teal-300 tabular-nums">
-            {beforeProfile.completenessPct.toFixed(1)}%
-          </p>
-          <p className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-            {afterProfile.completenessPct.toFixed(1)}% in cleaned output
-          </p>
-        </div>
-
-        <div className="glass-panel rounded-2xl p-5 space-y-1">
-          <p className="text-xs font-semibold text-rose-700 dark:text-rose-300">Invalid / duplicate</p>
-          <p className="font-display text-4xl font-extrabold text-rose-700 dark:text-rose-300 tabular-nums">
-            {beforeProfile.invalidIssueCount}
-          </p>
-          <p className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-            {beforeProfile.exactDuplicateRows} exact · {beforeProfile.duplicateKeyRows} duplicate IDs
-          </p>
-        </div>
-
-        <div className="glass-panel rounded-2xl p-5 space-y-1">
-          <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">Missing / inconsistent</p>
-          <p className="font-display text-4xl font-extrabold text-amber-700 dark:text-amber-300 tabular-nums">
-            {beforeProfile.warningIssueCount}
-          </p>
-          <p className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-            {beforeProfile.missingCells} missing cells before cleaning
-          </p>
-        </div>
-      </div>
-
-      {/* Charts Row — 3 Balanced Visuals */}
-      <div className="grid lg:grid-cols-12 gap-6">
-        {/* Record Split Donut */}
-        <div className="lg:col-span-4 glass-panel rounded-3xl p-6 space-y-4 flex flex-col justify-between">
-          <div>
-            <h2 className="font-display text-xl font-bold text-slate-950 dark:text-white">
-              Row outcome split
-            </h2>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              Live partition across Cleaned, Override, Quarantine &amp; Excluded.
-            </p>
-          </div>
-          <div className="h-56 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={splitData}
-                  dataKey="value"
-                  nameKey="name"
-                  innerRadius={52}
-                  outerRadius={84}
-                  paddingAngle={3}
-                  stroke="none"
-                >
-                  {splitData.map((entry) => (
-                    <Cell key={entry.name} fill={entry.color} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: tooltipBg,
-                    border: `1px solid ${tooltipBorder}`,
-                    borderRadius: '12px',
-                    color: isDark ? '#f1f6fb' : '#0d1b2a',
-                    fontSize: '12px',
-                  }}
-                />
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
-          <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs tabular-nums">
-            {splitData.map((d) => (
-              <div key={d.name} className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-slate-700 dark:text-slate-300">{d.name}</span>
-                <span className="font-mono font-bold text-slate-950 dark:text-white">{d.value}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Detected Issue Breakdown */}
-        <div className="lg:col-span-4 glass-panel rounded-3xl p-6 space-y-4">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h2 className="font-display text-xl font-bold text-slate-950 dark:text-white">
-                Issues by category
-              </h2>
-              <p className="text-xs text-slate-600 dark:text-slate-400">
-                Red = invalid · Amber = missing / ambiguous
-              </p>
-            </div>
-            <BarChart3 className="h-5 w-5 text-slate-500 dark:text-slate-400 shrink-0" aria-hidden="true" />
-          </div>
-
-          {issueChartData.length === 0 ? (
-            <div className="h-64 flex items-center justify-center text-sm text-slate-600 dark:text-slate-400">
-              No quality issues detected under current schema rules.
-            </div>
-          ) : (
-            <div className="h-64 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={issueChartData}
-                  layout="vertical"
-                  margin={{ top: 4, right: 16, left: 6, bottom: 4 }}
-                >
-                  <CartesianGrid stroke={gridColor} horizontal={false} />
-                  <XAxis type="number" allowDecimals={false} tick={{ fill: axisColor, fontSize: 11 }} />
-                  <YAxis
-                    type="category"
-                    dataKey="label"
-                    width={110}
-                    tick={{ fill: axisColor, fontSize: 11 }}
-                  />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: tooltipBg,
-                      border: `1px solid ${tooltipBorder}`,
-                      borderRadius: '12px',
-                      color: isDark ? '#f1f6fb' : '#0d1b2a',
-                      fontSize: '12px',
-                    }}
-                  />
-                  <Bar dataKey="count" radius={[0, 8, 8, 0]} maxBarSize={22}>
-                    {issueChartData.map((entry) => (
-                      <Cell
-                        key={entry.code}
-                        fill={entry.isInvalid ? '#EA4335' : '#FBBC05'}
-                      />
-                    ))}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-        </div>
-
-        {/* Column Completeness Before vs After */}
-        <div className="lg:col-span-4 glass-panel rounded-3xl p-6 space-y-4">
-          <div>
-            <h2 className="font-display text-xl font-bold text-slate-950 dark:text-white">
-              Completeness gain
-            </h2>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              Populated cells before vs. after cleaning.
-            </p>
-          </div>
-          <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={completenessData} margin={{ top: 8, right: 10, left: -16, bottom: 10 }}>
-                <CartesianGrid stroke={gridColor} vertical={false} />
-                <XAxis dataKey="column" tick={{ fill: axisColor, fontSize: 11 }} />
-                <YAxis domain={[0, 100]} tick={{ fill: axisColor, fontSize: 11 }} unit="%" />
-                <Tooltip
-                  formatter={(v) => [`${v}%`, '']}
-                  contentStyle={{
-                    backgroundColor: tooltipBg,
-                    border: `1px solid ${tooltipBorder}`,
-                    borderRadius: '12px',
-                    color: isDark ? '#f1f6fb' : '#0d1b2a',
-                    fontSize: '12px',
-                  }}
-                />
-                <Legend wrapperStyle={{ fontSize: '11px' }} />
-                <Bar
-                  dataKey="before"
-                  name="Before"
-                  fill={isDark ? '#64748b' : '#94a3b8'}
-                  radius={[6, 6, 0, 0]}
-                  maxBarSize={22}
-                />
-                <Bar
-                  dataKey="after"
-                  name="Cleaned"
-                  fill="#4285F4"
-                  radius={[6, 6, 0, 0]}
-                  maxBarSize={22}
-                />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-      </div>
+      {/* Lightweight Inline SVG Pipeline Visualizations */}
+      <PipelineVisualizationsSection payload={visualizationPayload} />
 
       {/* Editable Schema Validation Matrix */}
       <section className="glass-panel rounded-3xl p-6 sm:p-7 space-y-5">
