@@ -25,6 +25,7 @@ import {
   ISSUE_CODE_LABEL,
   validateSingleRowValues,
 } from '../utils/pipelineEngine';
+import { Button, PageHeader } from './ui';
 
 interface DataTablesViewProps {
   dataset: PreservedDataset;
@@ -190,32 +191,23 @@ export function DataTablesView({
 
   return (
     <div className="space-y-6 animate-glass-in">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="space-y-1.5">
-          <p className="text-sm sm:text-base font-bold text-[#1a73e8] dark:text-[#8ab4f8]">
-            Stage 8 · Cleaned vs. quarantine split &amp; human review
-          </p>
-          <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-950 dark:text-white">
-            Review data &amp; quarantine queue
-          </h1>
-          <p className="text-base text-slate-600 dark:text-slate-300">
-            Doubtful records are never silently deleted. Failing edits stay in Quarantine, duplicate IDs re-check automatically, and every action supports undo.
-          </p>
-        </div>
-
-        {canUndo && (
-          <button
-            type="button"
-            onClick={onUndo}
-            title={lastUndoLabel ? `Undo: ${lastUndoLabel}` : 'Undo last review action'}
-            className="g-hover-ring g-hover-ring-sm glass-panel rounded-xl px-4 py-2.5 inline-flex items-center gap-2 text-sm font-bold text-slate-950 dark:text-white hover:bg-white/80 dark:hover:bg-white/15 cursor-pointer whitespace-nowrap"
-          >
-            <Undo2 className="h-4 w-4 text-[#1a73e8] dark:text-[#8ab4f8]" aria-hidden="true" />
-            <span>Undo</span>
-            <span className="font-mono text-xs opacity-70">({undoCount})</span>
-          </button>
-        )}
-      </div>
+      <PageHeader
+        title="Review data & quarantine queue"
+        description="Doubtful records are never silently deleted. Failing edits stay in Quarantine, duplicate IDs re-check automatically, and every action supports undo."
+        actions={
+          canUndo ? (
+            <Button
+              variant="secondary"
+              onClick={onUndo}
+              title={lastUndoLabel ? `Undo: ${lastUndoLabel}` : 'Undo last review action'}
+            >
+              <Undo2 className="h-4 w-4 text-primary" aria-hidden="true" />
+              <span>Undo</span>
+              <span className="font-mono text-xs opacity-70">({undoCount})</span>
+            </Button>
+          ) : undefined
+        }
+      />
 
       {/* Live Reconciliation Count Bar: Clean + Quarantined + Excluded = Total */}
       <div className="glass-subtle rounded-2xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm">

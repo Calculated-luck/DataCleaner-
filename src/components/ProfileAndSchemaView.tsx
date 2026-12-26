@@ -25,6 +25,7 @@ import type {
   TextCasingMode,
 } from '../types/pipeline';
 import { ISSUE_CODE_LABEL } from '../utils/pipelineEngine';
+import { Button, PageHeader } from './ui';
 
 interface ProfileAndSchemaViewProps {
   dataset: PreservedDataset;
@@ -114,37 +115,27 @@ export function ProfileAndSchemaView({
   return (
     <div className="space-y-8 animate-glass-in">
       {/* Header Row */}
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="space-y-1.5">
-          <p className="text-sm sm:text-base font-bold text-teal-700 dark:text-teal-300">
-            Stages 4, 5 &amp; 6 · Profile, schema validation &amp; issue detection
-          </p>
-          <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-950 dark:text-white">
-            Dataset profile &amp; schema rules
-          </h1>
-          <p className="text-base text-slate-600 dark:text-slate-300">
-            Measured before cleaning on <span className="font-mono font-semibold">{dataset.fileName}</span>.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={onRerunPipeline}
-            className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-slate-900 dark:text-white hover:bg-white/75 dark:hover:bg-slate-800/75 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <RefreshCw className="h-4 w-4" aria-hidden="true" />
-            <span>Re-validate</span>
-          </button>
-          <button
-            type="button"
-            onClick={onProceedToRules}
-            className="g-hover-ring inline-flex items-center gap-2 rounded-xl bg-slate-950 hover:bg-slate-900 dark:bg-white dark:hover:bg-slate-100 px-5 py-2.5 text-sm font-bold text-white dark:text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <span>Configure safe rules</span>
-            <ArrowRight className="h-4 w-4" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
+      <PageHeader
+        title="Dataset profile & schema rules"
+        description={
+          <>
+            Measured before cleaning on{' '}
+            <span className="font-mono font-semibold text-text">{dataset.fileName}</span>.
+          </>
+        }
+        actions={
+          <>
+            <Button variant="secondary" onClick={onRerunPipeline}>
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              <span>Re-validate</span>
+            </Button>
+            <Button variant="primary" onClick={onProceedToRules}>
+              <span>Configure safe rules</span>
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          </>
+        }
+      />
 
       {/* Big Bold KPI Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

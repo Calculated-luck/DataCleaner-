@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import type { AuditEvent, PipelineRunSummary } from '../types/pipeline';
 import { shortHash } from '../utils/hash';
+import { Button, PageHeader } from './ui';
 
 interface AuditAndCompareViewProps {
   auditEvents: AuditEvent[];
@@ -58,27 +59,16 @@ export function AuditAndCompareView({
 
   return (
     <div className="space-y-8 animate-glass-in">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="space-y-1.5">
-          <p className="text-sm sm:text-base font-bold text-teal-700 dark:text-teal-300">
-            Stage 9 · Explainable audit trail &amp; repeatability check
-          </p>
-          <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-950 dark:text-white">
-            Audit log &amp; run comparison
-          </h1>
-          <p className="text-base text-slate-600 dark:text-slate-300">
-            Every rule transform and human decision traces back to its exact source row.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={onRerunAndSaveSnapshot}
-          className="g-hover-ring inline-flex items-center gap-2 rounded-xl bg-[#1a73e8] hover:bg-[#1765cc] dark:bg-[#4285F4] dark:hover:bg-[#5c98f6] px-5 py-2.5 text-sm font-bold text-white transition-colors cursor-pointer whitespace-nowrap"
-        >
-          <Play className="h-4 w-4" aria-hidden="true" />
-          <span>Re-run &amp; compare</span>
-        </button>
-      </div>
+      <PageHeader
+        title="Audit log & run comparison"
+        description="Every rule transform and human decision traces back to its exact source row."
+        actions={
+          <Button variant="primary" onClick={onRerunAndSaveSnapshot}>
+            <Play className="h-4 w-4" aria-hidden="true" />
+            <span>Re-run &amp; compare</span>
+          </Button>
+        }
+      />
 
       {/* Step 7 Repeatability / Compare Two Runs Panel */}
       <section className="glass-panel rounded-3xl p-6 sm:p-7 space-y-5">

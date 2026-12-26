@@ -17,6 +17,7 @@ import type {
   RuleRecipePreset,
 } from '../types/pipeline';
 import { triggerDownload } from '../utils/fileParser';
+import { Button, PageHeader } from './ui';
 
 interface RulesViewProps {
   headers: string[];
@@ -181,37 +182,22 @@ export function RulesView({
 
   return (
     <div className="space-y-8 animate-glass-in">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="space-y-1.5">
-          <p className="text-sm sm:text-base font-bold text-teal-700 dark:text-teal-300">
-            Stage 7 · Explicit, versioned rule engine
-          </p>
-          <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-950 dark:text-white">
-            Safe cleaning rules
-          </h1>
-          <p className="text-base text-slate-600 dark:text-slate-300">
-            Same input + same rule version produces identical outputs, verified by fingerprint.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={onResetSafeDefaults}
-            className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-3 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/75 dark:hover:bg-slate-800/75 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <RotateCcw className="h-4 w-4" aria-hidden="true" />
-            <span>Safe defaults</span>
-          </button>
-          <button
-            type="button"
-            onClick={onRunPipeline}
-            className="g-hover-ring inline-flex items-center gap-2 rounded-xl bg-[#1a73e8] hover:bg-[#1765cc] dark:bg-[#4285F4] dark:hover:bg-[#5c98f6] px-5 py-3 text-sm font-bold text-white transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Play className="h-4 w-4" aria-hidden="true" />
-            <span>Run &amp; record snapshot</span>
-          </button>
-        </div>
-      </div>
+      <PageHeader
+        title="Safe cleaning rules"
+        description="Same input + same rule version produces identical outputs, verified by fingerprint."
+        actions={
+          <>
+            <Button variant="secondary" onClick={onResetSafeDefaults}>
+              <RotateCcw className="h-4 w-4" aria-hidden="true" />
+              <span>Safe defaults</span>
+            </Button>
+            <Button variant="primary" onClick={onRunPipeline}>
+              <Play className="h-4 w-4" aria-hidden="true" />
+              <span>Run &amp; record snapshot</span>
+            </Button>
+          </>
+        }
+      />
 
       {/* Rule Version & Primary Key Config */}
       <section className="glass-panel rounded-3xl p-6 sm:p-8 grid md:grid-cols-3 gap-5">

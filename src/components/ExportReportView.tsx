@@ -16,6 +16,7 @@ import {
   triggerDownload,
 } from '../utils/fileParser';
 import { shortHash } from '../utils/hash';
+import { Button, PageHeader } from './ui';
 
 interface ExportReportViewProps {
   dataset: PreservedDataset;
@@ -161,27 +162,17 @@ export function ExportReportView({
 
   return (
     <div className="space-y-8 animate-glass-in">
-      <div className="flex flex-wrap items-end justify-between gap-4 no-print">
-        <div className="space-y-1.5">
-          <p className="text-sm sm:text-base font-bold text-teal-700 dark:text-teal-300">
-            Stage 10 · Download results &amp; quality report
-          </p>
-          <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-950 dark:text-white">
-            Export trustworthy outputs
-          </h1>
-          <p className="text-base text-slate-600 dark:text-slate-300">
-            Export cleaned data, quarantined rows with reason codes, audit logs, and verifiable quality reports.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => window.print()}
-          className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-        >
-          <Printer className="h-4 w-4" aria-hidden="true" />
-          <span>Print report</span>
-        </button>
-      </div>
+      <PageHeader
+        className="no-print"
+        title="Export trustworthy outputs"
+        description="Export cleaned data, quarantined rows with reason codes, audit logs, and verifiable quality reports."
+        actions={
+          <Button variant="secondary" onClick={() => window.print()}>
+            <Printer className="h-4 w-4" aria-hidden="true" />
+            <span>Print report</span>
+          </Button>
+        }
+      />
 
       {/* Primary Download Cards */}
       <section className="grid md:grid-cols-2 lg:grid-cols-3 gap-5 no-print">
