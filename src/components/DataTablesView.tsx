@@ -3,8 +3,10 @@ import {
   Check,
   Edit3,
   History,
+  RotateCcw,
   Search,
   ShieldAlert,
+  CheckCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -31,6 +33,8 @@ interface DataTablesViewProps {
     note: string,
     editedValues: Record<string, string> | null
   ) => void;
+  onBulkHumanDecision: (sourceRows: number[], action: 'keep_as_is' | 'exclude' | 'apply_suggestions') => void;
+  onRestoreRow: (sourceRow: number) => void;
   onInspectLineage: (row: ProcessedRow) => void;
 }
 
@@ -42,6 +46,8 @@ export function DataTablesView({
   schema,
   rules,
   onHumanDecision,
+  onBulkHumanDecision,
+  onRestoreRow,
   onInspectLineage,
 }: DataTablesViewProps) {
   const [subTab, setSubTab] = useState<TableSubTab>(() =>
@@ -131,17 +137,17 @@ export function DataTablesView({
   }, [editingRow, editDraft, dataset.headers, schema, rules]);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 animate-glass-in">
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="space-y-1">
-          <p className="text-sm font-semibold text-teal-700 dark:text-teal-300">
+        <div className="space-y-1.5">
+          <p className="text-sm sm:text-base font-bold text-teal-700 dark:text-teal-300">
             Stage 8 · Cleaned vs. quarantine split &amp; human review
           </p>
-          <h1 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-950 dark:text-white">
+          <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-950 dark:text-white">
             Review data &amp; quarantine queue
           </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-300">
-            Doubtful records are never silently deleted. Correct, keep as-is, or exclude — every decision is logged.
+          <p className="text-base text-slate-600 dark:text-slate-300">
+            Doubtful records are never silently deleted. Correct, keep as-is, exclude, or restore — every decision is logged.
           </p>
         </div>
       </div>
@@ -163,11 +169,11 @@ export function DataTablesView({
                 key={tab.id}
                 type="button"
                 onClick={() => setSubTab(tab.id)}
-                className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition-all cursor-pointer whitespace-nowrap tabular-nums ${
+                className={`g-hover-ring g-hover-ring-sm inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition-all cursor-pointer whitespace-nowrap tabular-nums ${
                   active
                     ? tab.id === 'quarantined' && tab.count > 0
-                      ? 'bg-rose-600 text-white dark:bg-rose-500'
-                      : 'bg-teal-600 text-white dark:bg-teal-400 dark:text-slate-950'
+                      ? 'bg-[#EA4335] text-white'
+                      : 'bg-[#1a73e8] text-white dark:bg-[#4285F4]'
                     : 'text-slate-700 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-white/10'
                 }`}
               >
@@ -215,6 +221,54 @@ export function DataTablesView({
       {/* QUARANTINE TABLE WITH INLINE HUMAN-IN-THE-LOOP REVIEW */}
       {subTab === 'quarantined' && (
         <section className="glass-panel rounded-3xl overflow-hidden">
+          {visibleQuarantined.length > 0 && (
+            <div className="px-5 py-3.5 border-b border-slate-900/10 dark:border-white/10 flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
+                Bulk actions for {visibleQuarantined.length} visible row{visibleQuarantined.length === 1 ? '' : 's'}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {visibleQuarantined.some((r) => r.issues.some((i) => i.suggestedValue)) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onBulkHumanDecision(
+                        visibleQuarantined.map((r) => r.sourceRow),
+                        'apply_suggestions'
+                      )
+                    }
+                    className="g-hover-ring g-hover-ring-sm inline-flex items-center gap-1.5 rounded-xl bg-[#34A853] hover:bg-[#2d9249] px-3 py-1.5 text-xs font-bold text-white cursor-pointer whitespace-nowrap"
+                  >
+                    <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                    Apply suggested fixes
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    onBulkHumanDecision(
+                      visibleQuarantined.map((r) => r.sourceRow),
+                      'keep_as_is'
+                    )
+                  }
+                  className="g-hover-ring g-hover-ring-sm glass-subtle rounded-xl px-3 py-1.5 text-xs font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                >
+                  Keep all visible
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onBulkHumanDecision(
+                      visibleQuarantined.map((r) => r.sourceRow),
+                      'exclude'
+                    )
+                  }
+                  className="g-hover-ring g-hover-ring-sm rounded-xl border border-[#EA4335]/40 px-3 py-1.5 text-xs font-bold text-[#c5221f] dark:text-[#f28b82] hover:bg-[#EA4335]/12 cursor-pointer whitespace-nowrap"
+                >
+                  Exclude all visible
+                </button>
+              </div>
+            </div>
+          )}
           {visibleQuarantined.length === 0 ? (
             <div className="p-12 text-center space-y-2">
               <ShieldAlert className="h-10 w-10 mx-auto text-teal-600 dark:text-teal-400" aria-hidden="true" />
@@ -525,15 +579,27 @@ export function DataTablesView({
                             <span className="text-slate-600 dark:text-slate-400">Clean</span>
                           )}
                         </td>
-                        <td className="py-3 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => onInspectLineage(row)}
-                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer whitespace-nowrap"
-                          >
-                            <History className="h-3.5 w-3.5" aria-hidden="true" />
-                            Trace
-                          </button>
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-3">
+                            {row.humanDecision && (
+                              <button
+                                type="button"
+                                onClick={() => onRestoreRow(row.sourceRow)}
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 dark:text-amber-300 hover:underline cursor-pointer whitespace-nowrap"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                                Restore
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onInspectLineage(row)}
+                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer whitespace-nowrap"
+                            >
+                              <History className="h-3.5 w-3.5" aria-hidden="true" />
+                              Trace
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -587,15 +653,25 @@ export function DataTablesView({
                       <td className="py-3 px-3 text-xs text-rose-700 dark:text-rose-300">
                         {row.humanDecision?.note || row.reasonCodes.join(', ')}
                       </td>
-                      <td className="py-3 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => onInspectLineage(row)}
-                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer whitespace-nowrap"
-                        >
-                          <History className="h-3.5 w-3.5" aria-hidden="true" />
-                          Trace
-                        </button>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => onRestoreRow(row.sourceRow)}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 dark:text-amber-300 hover:underline cursor-pointer whitespace-nowrap"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                            Restore
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onInspectLineage(row)}
+                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer whitespace-nowrap"
+                          >
+                            <History className="h-3.5 w-3.5" aria-hidden="true" />
+                            Trace
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}

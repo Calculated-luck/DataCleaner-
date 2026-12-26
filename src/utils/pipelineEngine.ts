@@ -13,6 +13,7 @@ import type {
   PreservedDataset,
   ProcessedRow,
   RawRow,
+  RuleRecipePreset,
 } from '../types/pipeline';
 import { computeSha256FromText } from './hash';
 
@@ -249,6 +250,7 @@ export function buildDefaultRuleConfig(schema: ColumnSchemaRule[]): CleaningRule
     quarantineOutOfRange: true,
     quarantineMissingRequired: true,
     quarantineMissingOptional: false,
+    detectOutliersIqr: false,
   };
 }
 
@@ -486,6 +488,31 @@ export async function runCleaningPipeline(
     dupOfRow?: number;
   }> = [];
 
+  // Precompute IQR outlier bounds for numeric columns when enabled
+  const iqrBounds = new Map<string, { lower: number; upper: number; q1: number; q3: number }>();
+  if (rules.detectOutliersIqr) {
+    for (const colRule of schema) {
+      if (colRule.expectedType !== 'integer' && colRule.expectedType !== 'number') continue;
+      const vals = dataset.rows
+        .map((r) => Number((r.values[colRule.column] ?? '').trim()))
+        .filter((n) => Number.isFinite(n) && (colRule.min === undefined || n >= colRule.min));
+      if (vals.length >= 6) {
+        vals.sort((a, b) => a - b);
+        const q1 = vals[Math.floor((vals.length - 1) * 0.25)];
+        const q3 = vals[Math.floor((vals.length - 1) * 0.75)];
+        const iqr = q3 - q1;
+        if (iqr > 0) {
+          iqrBounds.set(colRule.column, {
+            lower: q1 - 1.5 * iqr,
+            upper: q3 + 1.5 * iqr,
+            q1,
+            q3,
+          });
+        }
+      }
+    }
+  }
+
   for (const row of dataset.rows) {
     const cleaned: Record<string, string> = { ...row.values };
     const issues: CellIssue[] = [];
@@ -663,6 +690,49 @@ export async function runCleaningPipeline(
                 });
               }
             }
+            const bounds = iqrBounds.get(column);
+            if (bounds && (num < bounds.lower || num > bounds.upper) && (colRule.min === undefined || num >= colRule.min)) {
+              issues.push({
+                column,
+                code: 'OUTLIER_IQR',
+                severity: 'warning',
+                rawValue: rawVal,
+                message: `Statistical outlier ${num} outside IQR fence [${bounds.lower.toFixed(1)}, ${bounds.upper.toFixed(1)}].`,
+                autoFixable: false,
+              });
+            }
+          }
+        }
+
+        // Optional Enum (allowedValues) & Regex Pattern validation
+        if (colRule.allowedValues && colRule.allowedValues.length > 0) {
+          const allowedLower = colRule.allowedValues.map((v) => v.trim().toLowerCase()).filter(Boolean);
+          if (allowedLower.length > 0 && !allowedLower.includes(current.trim().toLowerCase())) {
+            issues.push({
+              column,
+              code: 'SCHEMA_MISMATCH',
+              severity: 'invalid',
+              rawValue: rawVal,
+              message: `"${current}" is not in allowed list (${colRule.allowedValues.join(', ')}).`,
+              autoFixable: false,
+            });
+          }
+        }
+        if (colRule.pattern && colRule.pattern.trim() !== '') {
+          try {
+            const re = new RegExp(colRule.pattern.trim());
+            if (!re.test(current)) {
+              issues.push({
+                column,
+                code: 'SCHEMA_MISMATCH',
+                severity: 'invalid',
+                rawValue: rawVal,
+                message: `"${current}" does not match pattern /${colRule.pattern.trim()}/.`,
+                autoFixable: false,
+              });
+            }
+          } catch {
+            // ignore invalid user regex gracefully
           }
         }
 
@@ -1138,8 +1208,73 @@ export const ISSUE_CODE_LABEL: Record<string, string> = {
   INVALID_DATE: 'Invalid date',
   INVALID_EMAIL: 'Invalid email',
   SCHEMA_MISMATCH: 'Schema mismatch',
+  OUTLIER_IQR: 'Statistical outlier',
   NULL_TOKEN: 'Null placeholder',
 };
+
+export function restoreRowToQuarantine(
+  row: ProcessedRow,
+  rules: CleaningRuleConfig
+): { updatedRow: ProcessedRow; newEvent: AuditEvent } {
+  const timestamp = new Date().toISOString();
+  const newEvent: AuditEvent = {
+    id: `EV-U-${Date.now().toString(36).toUpperCase()}`,
+    timestamp,
+    sourceRow: row.sourceRow,
+    column: '*',
+    ruleId: 'HUMAN_UNDO',
+    ruleVersion: rules.version,
+    actor: 'human-review',
+    action: 'HUMAN_KEEP',
+    beforeValue: row.status,
+    afterValue: 'quarantined',
+    reason: 'Restored row back to Quarantine queue for re-review.',
+    statusAfter: 'quarantined',
+  };
+  return {
+    updatedRow: {
+      ...row,
+      status: 'quarantined',
+      humanDecision: undefined,
+    },
+    newEvent,
+  };
+}
+
+const PRESETS_KEY = 'cleandata-rule-presets-v1';
+
+export function loadRulePresets(): RuleRecipePreset[] {
+  try {
+    const raw = localStorage.getItem(PRESETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveRulePreset(preset: RuleRecipePreset): RuleRecipePreset[] {
+  const existing = loadRulePresets();
+  const next = [preset, ...existing.filter((p) => p.id !== preset.id)].slice(0, 15);
+  try {
+    localStorage.setItem(PRESETS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota
+  }
+  return next;
+}
+
+export function deleteRulePreset(id: string): RuleRecipePreset[] {
+  const existing = loadRulePresets();
+  const next = existing.filter((p) => p.id !== id);
+  try {
+    localStorage.setItem(PRESETS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota
+  }
+  return next;
+}
 
 const STORAGE_KEY = 'cleandata-saved-runs-v1';
 

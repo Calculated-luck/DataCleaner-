@@ -17,6 +17,7 @@ export type IssueCode =
   | 'INVALID_DATE'
   | 'INVALID_EMAIL'
   | 'SCHEMA_MISMATCH'
+  | 'OUTLIER_IQR'
   | 'NULL_TOKEN';
 
 export type RowStatus = 'cleaned' | 'quarantined' | 'approved_override' | 'excluded';
@@ -41,6 +42,10 @@ export interface ColumnSchemaRule {
   min?: number;
   max?: number;
   allowNegative?: boolean;
+  /** Comma-separated allowed categorical values (optional enum check) */
+  allowedValues?: string[];
+  /** Optional regex pattern for string format validation */
+  pattern?: string;
   casingMode: TextCasingMode;
   trimWhitespace: boolean;
 }
@@ -60,6 +65,15 @@ export interface CleaningRuleConfig {
   quarantineOutOfRange: boolean;
   quarantineMissingRequired: boolean;
   quarantineMissingOptional: boolean;
+  detectOutliersIqr: boolean;
+}
+
+export interface RuleRecipePreset {
+  id: string;
+  name: string;
+  savedAt: string;
+  rules: CleaningRuleConfig;
+  schema?: ColumnSchemaRule[];
 }
 
 export interface CellIssue {
@@ -189,7 +203,7 @@ export interface PipelineRunSummary {
   issueCountsBefore: Record<string, number>;
 }
 
-export type WorkspaceTab = 'upload' | 'profile' | 'rules' | 'data' | 'audit' | 'export';
+export type WorkspaceTab = 'home' | 'upload' | 'profile' | 'rules' | 'data' | 'audit' | 'export';
 
 export interface PipelineStageInfo {
   stage: number;

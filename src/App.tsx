@@ -3,6 +3,7 @@ import { CheckCircle2 } from 'lucide-react';
 import { AuditAndCompareView } from './components/AuditAndCompareView';
 import { DataTablesView } from './components/DataTablesView';
 import { ExportReportView } from './components/ExportReportView';
+import { HeroOverviewPage } from './components/HeroOverviewPage';
 import { LineageModal } from './components/LineageModal';
 import { PipelineStepper } from './components/PipelineStepper';
 import { ProfileAndSchemaView } from './components/ProfileAndSchemaView';
@@ -20,6 +21,7 @@ import type {
   PipelineStageInfo,
   PreservedDataset,
   ProcessedRow,
+  RuleRecipePreset,
   WorkspaceTab,
 } from './types/pipeline';
 import { parseBufferSheet, parseSampleCsv, parseUploadedFile } from './utils/fileParser';
@@ -28,11 +30,15 @@ import {
   applyHumanReviewDecision,
   buildDefaultRuleConfig,
   clearSavedRuns,
+  deleteRulePreset,
   inferSchemaRules,
+  loadRulePresets,
   loadSavedRuns,
   profileDataset,
+  restoreRowToQuarantine,
   runCleaningPipeline,
   savePipelineRun,
+  saveRulePreset,
 } from './utils/pipelineEngine';
 
 const NAV_TABS: Array<{ id: WorkspaceTab; label: string }> = [
@@ -50,7 +56,7 @@ export default function App() {
       ? document.documentElement.classList.contains('dark')
       : true
   );
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('upload');
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('home');
   const [dataset, setDataset] = useState<PreservedDataset | null>(null);
   const [schema, setSchema] = useState<ColumnSchemaRule[]>([]);
   const [rules, setRules] = useState<CleaningRuleConfig | null>(null);
@@ -60,6 +66,7 @@ export default function App() {
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
   const [currentRun, setCurrentRun] = useState<PipelineRunSummary | null>(null);
   const [savedRuns, setSavedRuns] = useState<PipelineRunSummary[]>(() => loadSavedRuns());
+  const [presets, setPresets] = useState<RuleRecipePreset[]>(() => loadRulePresets());
   const [lineageRow, setLineageRow] = useState<ProcessedRow | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -159,6 +166,30 @@ export default function App() {
       await executePipeline(ds, inferred, defaultRules, {
         saveSnapshot: true,
         notifyText: `Loaded "${sample.title}" (${ds.rows.length} rows) with SHA-256 hash.`,
+      });
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handlePasteCsv = async (csvText: string, fileName: string) => {
+    setUploadError(null);
+    setIsProcessing(true);
+    workbookBufferRef.current = null;
+    try {
+      const ds = await parseSampleCsv(csvText, fileName, 'Pasted CSV');
+      if (!ds.validation.valid) {
+        setUploadError('Please paste valid CSV text with a header row and at least one data row.');
+        return;
+      }
+      const inferred = inferSchemaRules(ds.headers, ds.rows);
+      const defaultRules = buildDefaultRuleConfig(inferred);
+      setDataset(ds);
+      setSchema(inferred);
+      setRules(defaultRules);
+      await executePipeline(ds, inferred, defaultRules, {
+        saveSnapshot: true,
+        notifyText: `Loaded pasted dataset "${fileName}" (${ds.rows.length} rows).`,
       });
     } finally {
       setIsProcessing(false);
@@ -363,16 +394,181 @@ export default function App() {
     );
   };
 
+  const handleBulkHumanDecision = async (
+    sourceRows: number[],
+    action: 'keep_as_is' | 'exclude' | 'apply_suggestions'
+  ) => {
+    if (!dataset || !rules || !currentRun || sourceRows.length === 0) return;
+    const rowSet = new Set(sourceRows);
+    const addedEvents: AuditEvent[] = [];
+    let touched = 0;
+
+    const nextRows = processedRows.map((row) => {
+      if (!rowSet.has(row.sourceRow) || row.status !== 'quarantined') return row;
+      if (action === 'apply_suggestions') {
+        const edits: Record<string, string> = { ...row.cleanedValues };
+        let hasFix = false;
+        row.issues.forEach((issue) => {
+          if (issue.suggestedValue && issue.column !== '*') {
+            edits[issue.column] = issue.suggestedValue;
+            hasFix = true;
+          }
+        });
+        if (!hasFix) return row;
+        touched++;
+        const { updatedRow, newEvents } = applyHumanReviewDecision(
+          row,
+          'correct',
+          'Batch applied suggested fix during review.',
+          edits,
+          dataset.headers,
+          schema,
+          rules
+        );
+        addedEvents.push(...newEvents);
+        return updatedRow;
+      }
+
+      touched++;
+      const { updatedRow, newEvents } = applyHumanReviewDecision(
+        row,
+        action,
+        action === 'keep_as_is'
+          ? 'Batch kept as-is during human review.'
+          : 'Batch excluded during human review.',
+        null,
+        dataset.headers,
+        schema,
+        rules
+      );
+      addedEvents.push(...newEvents);
+      return updatedRow;
+    });
+
+    if (touched === 0) return;
+    const nextEvents = [...auditEvents, ...addedEvents];
+    const cleanedActive = nextRows.filter(
+      (r) => r.status === 'cleaned' || r.status === 'approved_override'
+    );
+    const nextAfterProfile = profileDataset(
+      dataset.headers,
+      cleanedActive.map((r) => r.cleanedValues),
+      schema,
+      rules
+    );
+    const fingerprint = await computeSha256FromText(
+      JSON.stringify({
+        datasetSha256: dataset.sha256,
+        ruleVersion: rules.version,
+        rows: nextRows.map((r) => ({ s: r.sourceRow, st: r.status, cv: r.cleanedValues })),
+      })
+    );
+    setProcessedRows(nextRows);
+    setAuditEvents(nextEvents);
+    setAfterProfile(nextAfterProfile);
+    setCurrentRun({
+      ...currentRun,
+      outputFingerprint: fingerprint,
+      cleanedCount: nextRows.filter((r) => r.status === 'cleaned').length,
+      quarantinedCount: nextRows.filter((r) => r.status === 'quarantined').length,
+      excludedCount: nextRows.filter((r) => r.status === 'excluded').length,
+      overrideCount: nextRows.filter((r) => r.status === 'approved_override').length,
+      auditEventCount: nextEvents.length,
+      afterCompletenessPct: nextAfterProfile.completenessPct,
+    });
+    notify(`Updated ${touched} row${touched === 1 ? '' : 's'} & recorded audit events.`);
+  };
+
+  const handleRestoreRow = async (sourceRow: number) => {
+    if (!dataset || !rules || !currentRun) return;
+    const target = processedRows.find((r) => r.sourceRow === sourceRow);
+    if (!target) return;
+    const { updatedRow, newEvent } = restoreRowToQuarantine(target, rules);
+    const nextRows = processedRows.map((r) => (r.sourceRow === sourceRow ? updatedRow : r));
+    const nextEvents = [...auditEvents, newEvent];
+    const cleanedActive = nextRows.filter(
+      (r) => r.status === 'cleaned' || r.status === 'approved_override'
+    );
+    const nextAfterProfile = profileDataset(
+      dataset.headers,
+      cleanedActive.map((r) => r.cleanedValues),
+      schema,
+      rules
+    );
+    setProcessedRows(nextRows);
+    setAuditEvents(nextEvents);
+    setAfterProfile(nextAfterProfile);
+    setCurrentRun({
+      ...currentRun,
+      cleanedCount: nextRows.filter((r) => r.status === 'cleaned').length,
+      quarantinedCount: nextRows.filter((r) => r.status === 'quarantined').length,
+      excludedCount: nextRows.filter((r) => r.status === 'excluded').length,
+      overrideCount: nextRows.filter((r) => r.status === 'approved_override').length,
+      auditEventCount: nextEvents.length,
+      afterCompletenessPct: nextAfterProfile.completenessPct,
+    });
+    notify(`Restored row #${sourceRow} back to Quarantine.`);
+  };
+
+  const handleSavePreset = (name: string) => {
+    if (!rules) return;
+    const preset: RuleRecipePreset = {
+      id: `preset-${Date.now().toString(36)}`,
+      name,
+      savedAt: new Date().toISOString(),
+      rules: { ...rules },
+      schema: schema.map((s) => ({ ...s })),
+    };
+    setPresets(saveRulePreset(preset));
+    notify(`Saved preset "${name}".`);
+  };
+
+  const handleLoadPreset = (preset: RuleRecipePreset) => {
+    if (!dataset) return;
+    const nextSchema =
+      preset.schema && preset.schema.length > 0 && preset.schema.every((p) => dataset.headers.includes(p.column))
+        ? preset.schema
+        : schema;
+    setRules(preset.rules);
+    setSchema(nextSchema);
+    void executePipeline(dataset, nextSchema, preset.rules, {
+      saveSnapshot: true,
+      notifyText: `Applied recipe "${preset.name}".`,
+    });
+  };
+
+  const handleDeletePreset = (id: string) => {
+    setPresets(deleteRulePreset(id));
+    notify('Deleted saved preset.');
+  };
+
+  const handleImportRecipeJson = (preset: RuleRecipePreset) => {
+    if (!dataset) return;
+    setPresets(saveRulePreset(preset));
+    setRules(preset.rules);
+    void executePipeline(dataset, schema, preset.rules, {
+      saveSnapshot: true,
+      notifyText: `Imported & applied recipe "${preset.name}".`,
+    });
+  };
+
   const handleClearHistory = () => {
     clearSavedRuns();
     setSavedRuns([]);
     notify('Cleared saved snapshot history.');
   };
 
-  const quarantineCount = useMemo(
-    () => processedRows.filter((r) => r.status === 'quarantined').length,
+  const rowSplitCounts = useMemo(
+    () => ({
+      cleaned: processedRows.filter((r) => r.status === 'cleaned').length,
+      override: processedRows.filter((r) => r.status === 'approved_override').length,
+      quarantined: processedRows.filter((r) => r.status === 'quarantined').length,
+      excluded: processedRows.filter((r) => r.status === 'excluded').length,
+    }),
     [processedRows]
   );
+
+  const quarantineCount = rowSplitCounts.quarantined;
 
   const stages: PipelineStageInfo[] = useMemo(() => {
     const hasData = Boolean(dataset);
@@ -452,23 +648,77 @@ export default function App() {
   }, [dataset, beforeProfile, schema, currentRun, quarantineCount, auditEvents.length]);
 
   return (
-    <div className="ambient-canvas min-h-screen flex flex-col">
+    <div className="ambient-canvas isolate min-h-screen flex flex-col">
+      {activeTab === 'home' && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-0 overflow-hidden no-print"
+        >
+          {/* Large continuous slowly revolving 4-color conic aura behind the hero */}
+          <div
+            className="prism-conic-aura absolute top-[45%] left-[52%] h-[135vmax] w-[135vmax] rounded-full blur-[110px] opacity-65 dark:opacity-55"
+          />
+
+          {/* Subtle drifting glass grid */}
+          <div
+            className="hero-grid-pattern absolute -inset-12 opacity-65 dark:opacity-50"
+            style={{
+              maskImage: 'radial-gradient(ellipse 82% 76% at 50% 42%, black 18%, transparent 82%)',
+              WebkitMaskImage: 'radial-gradient(ellipse 82% 76% at 50% 42%, black 18%, transparent 82%)',
+            }}
+          />
+
+          {/* Four flowing Google-inspired color ribbons */}
+          <div
+            className="prism-orb-blue absolute -top-24 -left-24 h-[480px] w-[480px] rounded-full blur-[86px]"
+            style={{
+              background: isDark
+                ? 'radial-gradient(circle, rgba(66, 133, 244, 0.58), transparent 68%)'
+                : 'radial-gradient(circle, rgba(66, 133, 244, 0.48), transparent 68%)',
+            }}
+          />
+          <div
+            className="prism-orb-red absolute -top-10 -right-28 h-[460px] w-[460px] rounded-full blur-[88px]"
+            style={{
+              background: isDark
+                ? 'radial-gradient(circle, rgba(234, 67, 53, 0.46), transparent 68%)'
+                : 'radial-gradient(circle, rgba(234, 67, 53, 0.36), transparent 68%)',
+            }}
+          />
+          <div
+            className="prism-orb-yellow absolute bottom-[-110px] left-[10%] h-[460px] w-[460px] rounded-full blur-[90px]"
+            style={{
+              background: isDark
+                ? 'radial-gradient(circle, rgba(251, 188, 5, 0.34), transparent 68%)'
+                : 'radial-gradient(circle, rgba(251, 188, 5, 0.40), transparent 68%)',
+            }}
+          />
+          <div
+            className="prism-orb-green absolute -bottom-24 right-[8%] h-[490px] w-[490px] rounded-full blur-[88px]"
+            style={{
+              background: isDark
+                ? 'radial-gradient(circle, rgba(52, 168, 83, 0.46), transparent 68%)'
+                : 'radial-gradient(circle, rgba(52, 168, 83, 0.38), transparent 68%)',
+            }}
+          />
+        </div>
+      )}
       {/* Sticky Single-Row Frosted Glass Top Bar */}
       <header className="sticky top-0 z-40 px-4 sm:px-6 pt-3 sm:pt-4 no-print">
         <div className="glass-nav mx-auto max-w-[1380px] rounded-2xl px-4 sm:px-6 py-3 flex items-center justify-between gap-4 sm:gap-8">
           {/* Zone 1: Brand Wordmark (single element) */}
           <button
             type="button"
-            onClick={() => setActiveTab('upload')}
-            className="font-display text-2xl font-extrabold tracking-tight text-slate-950 dark:text-white cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal-500 rounded-md"
+            onClick={() => setActiveTab('home')}
+            className="font-display text-2xl sm:text-[1.75rem] font-extrabold tracking-tight text-slate-950 dark:text-white cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#4285F4] rounded-md"
           >
-            CleanData
+            Clean<span className="prism-text">Data</span>
           </button>
 
           {/* Zone 2: Concise single-line navigation links */}
           <nav
             aria-label="Primary workspace navigation"
-            className="hidden md:flex items-center gap-1 lg:gap-2 overflow-x-auto"
+            className="hidden md:flex items-center gap-1.5 lg:gap-2 overflow-visible"
           >
             {NAV_TABS.map((tab) => {
               const active = activeTab === tab.id;
@@ -477,10 +727,10 @@ export default function App() {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`rounded-xl px-3.5 py-2 text-sm font-semibold transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                  className={`g-hover-ring g-hover-ring-sm rounded-xl px-4 py-2 text-sm font-bold transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
                     active
-                      ? 'bg-teal-600 text-white dark:bg-teal-400 dark:text-slate-950'
-                      : 'text-slate-700 dark:text-slate-200 hover:bg-slate-900/8 dark:hover:bg-white/10'
+                      ? 'bg-[#1a73e8] text-white dark:bg-[#4285F4] dark:text-white shadow-sm'
+                      : 'text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/10'
                   }`}
                 >
                   {tab.label}
@@ -506,9 +756,9 @@ export default function App() {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`g-hover-ring g-hover-ring-sm rounded-lg px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   active
-                    ? 'bg-teal-600 text-white dark:bg-teal-400 dark:text-slate-950'
+                    ? 'bg-[#1a73e8] text-white dark:bg-[#4285F4] dark:text-white'
                     : 'text-slate-700 dark:text-slate-300'
                 }`}
               >
@@ -521,16 +771,31 @@ export default function App() {
       </header>
 
       {/* Main Content Container */}
-      <main className="flex-1 mx-auto w-full max-w-[1380px] px-4 sm:px-6 py-6 sm:py-8 space-y-6">
-        <div className="no-print">
-          <PipelineStepper stages={stages} onSelectTab={setActiveTab} />
-        </div>
+      <main className="relative z-10 flex-1 mx-auto w-full max-w-[1380px] px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+        {activeTab !== 'home' && (
+          <div className="no-print">
+            <PipelineStepper stages={stages} onSelectTab={setActiveTab} />
+          </div>
+        )}
+
+        {activeTab === 'home' && (
+          <HeroOverviewPage
+            isDark={isDark}
+            beforeProfile={beforeProfile}
+            afterProfile={afterProfile}
+            rowSplitCounts={rowSplitCounts}
+            onNavigate={setActiveTab}
+          />
+        )}
 
         {activeTab === 'upload' && (
           <UploadStage
             dataset={dataset}
             availableSheets={dataset?.availableSheets || []}
             onUploadFile={handleUploadFile}
+            onPasteCsv={(csv, name) => {
+              void handlePasteCsv(csv, name);
+            }}
             onSelectSheet={handleSelectSheet}
             onLoadSample={handleLoadSample}
             onProceedToProfile={() => setActiveTab('profile')}
@@ -546,6 +811,7 @@ export default function App() {
             afterProfile={afterProfile}
             schema={schema}
             isDark={isDark}
+            rowSplitCounts={rowSplitCounts}
             onUpdateSchema={handleUpdateSchema}
             onResetSchema={handleResetSchema}
             onRerunPipeline={() => {
@@ -563,11 +829,17 @@ export default function App() {
           <RulesView
             headers={dataset.headers}
             rules={rules}
+            schema={schema}
             latestRun={currentRun}
+            presets={presets}
             onUpdateRules={handleUpdateRules}
             onResetSafeDefaults={handleResetSafeDefaults}
             onRunPipeline={handleRunAndSaveSnapshot}
             onProceedToData={() => setActiveTab('data')}
+            onSavePreset={handleSavePreset}
+            onLoadPreset={handleLoadPreset}
+            onDeletePreset={handleDeletePreset}
+            onImportRecipeJson={handleImportRecipeJson}
           />
         )}
 
@@ -579,6 +851,12 @@ export default function App() {
             rules={rules}
             onHumanDecision={(rowNum, action, note, edited) => {
               void handleHumanDecision(rowNum, action, note, edited);
+            }}
+            onBulkHumanDecision={(rowNums, action) => {
+              void handleBulkHumanDecision(rowNums, action);
+            }}
+            onRestoreRow={(rowNum) => {
+              void handleRestoreRow(rowNum);
             }}
             onInspectLineage={(row) => setLineageRow(row)}
           />
@@ -606,7 +884,7 @@ export default function App() {
       </main>
 
       {/* Quiet Editorial Footer */}
-      <footer className="px-4 sm:px-6 pb-8 pt-2 no-print">
+      <footer className="relative z-10 px-4 sm:px-6 pb-8 pt-2 no-print">
         <div className="mx-auto max-w-[1380px] border-t border-slate-900/10 dark:border-white/10 pt-5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-slate-400">
           <p className="font-semibold text-slate-800 dark:text-slate-200">
             CleanData · Clean Data. Transparent Decisions. Trustworthy Insights.
@@ -632,7 +910,7 @@ export default function App() {
           aria-live="polite"
           className="fixed bottom-5 right-5 z-50 glass-nav rounded-2xl px-4 py-3 flex items-center gap-2.5 text-sm font-semibold text-slate-950 dark:text-white max-w-md no-print"
         >
-          <CheckCircle2 className="h-4 w-4 text-teal-600 dark:text-teal-400 shrink-0" aria-hidden="true" />
+          <CheckCircle2 className="h-4 w-4 text-[#34A853] shrink-0" aria-hidden="true" />
           <span>{toast}</span>
         </div>
       )}

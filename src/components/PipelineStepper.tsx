@@ -42,21 +42,21 @@ export function PipelineStepper({ stages, onSelectTab }: PipelineStepperProps) {
               key={st.stage}
               type="button"
               onClick={() => onSelectTab(STAGE_TO_TAB[st.stage] || 'upload')}
-              className={`group flex items-center gap-2 rounded-xl px-2.5 py-2 text-left transition-all duration-150 cursor-pointer border ${
+              className={`g-hover-ring g-hover-ring-sm group flex items-center gap-2 rounded-xl px-2.5 py-2 text-left transition-all duration-150 cursor-pointer border ${
                 isComplete
-                  ? 'bg-teal-500/12 border-teal-600/25 dark:bg-teal-400/14 dark:border-teal-300/25 text-slate-900 dark:text-slate-50 hover:bg-teal-500/20'
+                  ? 'bg-[#34A853]/12 border-[#34A853]/28 dark:bg-[#34A853]/16 dark:border-[#81c995]/28 text-slate-950 dark:text-slate-50 hover:bg-[#34A853]/18'
                   : isAttention
-                  ? 'bg-amber-500/12 border-amber-600/30 dark:bg-amber-400/14 dark:border-amber-300/30 text-slate-900 dark:text-slate-50 hover:bg-amber-500/20'
-                  : 'bg-white/30 dark:bg-slate-900/30 border-slate-900/8 dark:border-slate-100/10 text-slate-600 dark:text-slate-400 hover:bg-white/55 dark:hover:bg-slate-800/50'
+                  ? 'bg-[#FBBC05]/16 border-[#FBBC05]/40 dark:bg-[#FBBC05]/16 dark:border-[#FBBC05]/35 text-slate-950 dark:text-slate-50 hover:bg-[#FBBC05]/24'
+                  : 'bg-white/35 dark:bg-slate-900/35 border-slate-900/10 dark:border-slate-100/12 text-slate-600 dark:text-slate-400 hover:bg-white/60 dark:hover:bg-slate-800/55'
               }`}
               title={`${st.stage}. ${st.title} — ${st.description}`}
             >
               <span
                 className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[11px] font-mono font-semibold tabular-nums ${
                   isComplete
-                    ? 'bg-teal-600 text-white dark:bg-teal-400 dark:text-slate-950'
+                    ? 'bg-[#34A853] text-white'
                     : isAttention
-                    ? 'bg-amber-500 text-slate-950'
+                    ? 'bg-[#FBBC05] text-slate-950'
                     : 'bg-slate-900/10 dark:bg-white/10 text-slate-700 dark:text-slate-300'
                 }`}
               >

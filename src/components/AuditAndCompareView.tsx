@@ -57,23 +57,23 @@ export function AuditAndCompareView({
     effectiveRunA.outputFingerprint === effectiveRunB.outputFingerprint;
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-8 animate-glass-in">
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="space-y-1">
-          <p className="text-sm font-semibold text-teal-700 dark:text-teal-300">
+        <div className="space-y-1.5">
+          <p className="text-sm sm:text-base font-bold text-teal-700 dark:text-teal-300">
             Stage 9 · Explainable audit trail &amp; repeatability check
           </p>
-          <h1 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-950 dark:text-white">
+          <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-950 dark:text-white">
             Audit log &amp; run comparison
           </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-300">
+          <p className="text-base text-slate-600 dark:text-slate-300">
             Every rule transform and human decision traces back to its exact source row.
           </p>
         </div>
         <button
           type="button"
           onClick={onRerunAndSaveSnapshot}
-          className="inline-flex items-center gap-2 rounded-xl bg-teal-600 hover:bg-teal-700 dark:bg-teal-400 dark:hover:bg-teal-300 px-5 py-2.5 text-sm font-bold text-white dark:text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
+          className="g-hover-ring inline-flex items-center gap-2 rounded-xl bg-[#1a73e8] hover:bg-[#1765cc] dark:bg-[#4285F4] dark:hover:bg-[#5c98f6] px-5 py-2.5 text-sm font-bold text-white transition-colors cursor-pointer whitespace-nowrap"
         >
           <Play className="h-4 w-4" aria-hidden="true" />
           <span>Re-run &amp; compare</span>
@@ -240,9 +240,9 @@ export function AuditAndCompareView({
                 key={btn.id}
                 type="button"
                 onClick={() => setActorFilter(btn.id)}
-                className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`g-hover-ring g-hover-ring-sm rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   actorFilter === btn.id
-                    ? 'bg-teal-600 text-white dark:bg-teal-400 dark:text-slate-950'
+                    ? 'bg-[#1a73e8] text-white dark:bg-[#4285F4]'
                     : 'text-slate-700 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-white/10'
                 }`}
               >

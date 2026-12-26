@@ -1,7 +1,10 @@
 import { useRef, useState } from 'react';
 import {
   ArrowRight,
+  Check,
   CheckCircle2,
+  ClipboardPaste,
+  Copy,
   FileSpreadsheet,
   Lock,
   Upload,
@@ -15,6 +18,7 @@ interface UploadStageProps {
   dataset: PreservedDataset | null;
   availableSheets: string[];
   onUploadFile: (file: File) => void;
+  onPasteCsv: (csvText: string, fileName: string) => void;
   onSelectSheet: (sheetName: string) => void;
   onLoadSample: (sample: SampleDatasetDef) => void;
   onProceedToProfile: () => void;
@@ -27,7 +31,7 @@ const QUALITY_FAILURES = [
   { title: 'Duplicate records', detail: 'Exact duplicates deduplicated; conflicting duplicate IDs quarantined.' },
   { title: 'Inconsistent formats', detail: 'Mixed text casing, stray spaces, and non-ISO dates normalized safely.' },
   { title: 'Invalid data types', detail: 'Suspect OCR typos like 12O and malformed emails flagged for review.' },
-  { title: 'Schema mismatches', detail: 'Editable column types, required rules, uniqueness, and numeric bounds.' },
+  { title: 'Schema mismatches', detail: 'Editable types, required rules, allowed lists, regex, and numeric bounds.' },
   { title: 'Unreliable analysis', detail: 'Every transformation explained with a SHA-256 hash and row lineage.' },
 ];
 
@@ -37,6 +41,7 @@ export function UploadStage({
   dataset,
   availableSheets,
   onUploadFile,
+  onPasteCsv,
   onSelectSheet,
   onLoadSample,
   onProceedToProfile,
@@ -45,6 +50,10 @@ export function UploadStage({
 }: UploadStageProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [uploadMode, setUploadMode] = useState<'file' | 'paste'>('file');
+  const [pasteText, setPasteText] = useState('');
+  const [pasteName, setPasteName] = useState('pasted_dataset.csv');
+  const [copiedHash, setCopiedHash] = useState(false);
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -53,33 +62,52 @@ export function UploadStage({
     if (file) onUploadFile(file);
   };
 
+  const handleCopyHash = async () => {
+    if (!dataset?.sha256) return;
+    try {
+      await navigator.clipboard.writeText(dataset.sha256);
+      setCopiedHash(true);
+      window.setTimeout(() => setCopiedHash(false), 1800);
+    } catch {
+      // clipboard blocked
+    }
+  };
+
+  const handlePasteSubmit = () => {
+    const trimmed = pasteText.trim();
+    if (!trimmed) return;
+    const cleanName = pasteName.trim() || 'pasted_dataset.csv';
+    const finalName = cleanName.toLowerCase().endsWith('.csv') ? cleanName : `${cleanName}.csv`;
+    onPasteCsv(trimmed, finalName);
+  };
+
   return (
-    <div className="space-y-8">
+    <div className="space-y-8 animate-glass-in">
       {/* Hero Split — Bold, Big, Character-Rich Display Typography */}
       <div className="grid lg:grid-cols-12 gap-6 items-stretch">
-        <div className="lg:col-span-7 glass-panel rounded-3xl p-7 sm:p-10 flex flex-col justify-between gap-8">
-          <div className="space-y-5">
-            <p className="text-sm font-semibold text-teal-700 dark:text-teal-300">
+        <div className="lg:col-span-7 glass-panel rounded-3xl p-8 sm:p-11 flex flex-col justify-between gap-9">
+          <div className="space-y-6">
+            <p className="text-sm sm:text-base font-bold text-[#1a73e8] dark:text-[#8ab4f8] tracking-wide">
               HLT-AUT-32 · Public Dataset Cleaning &amp; Provenance Pipeline
             </p>
-            <h1 className="font-display text-4xl sm:text-5xl xl:text-[3.5rem] font-extrabold leading-[1.04] tracking-tight text-slate-950 dark:text-white">
-              Turn messy public datasets into trustworthy, explainable data.
+            <h1 className="font-display text-4xl sm:text-5xl xl:text-[4rem] font-extrabold leading-[1.02] tracking-tight text-slate-950 dark:text-white">
+              Turn messy public datasets into <span className="prism-text">trustworthy, explainable</span> data.
             </h1>
-            <p className="text-lg sm:text-xl leading-relaxed text-slate-700 dark:text-slate-300 max-w-2xl">
+            <p className="text-lg sm:text-[1.35rem] leading-relaxed text-slate-700 dark:text-slate-200 max-w-2xl font-medium">
               CleanData doesn’t blindly delete bad data. It cleans what is safe,
               quarantines what is uncertain, and explains every transformation.
             </p>
           </div>
 
           {/* Slide 1 Transformation Visual Strip */}
-          <div className="glass-subtle rounded-2xl px-5 py-4 flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 font-mono text-sm font-medium text-rose-700 dark:text-rose-300 tabular-nums">
+          <div className="glass-subtle rounded-2xl px-6 py-4.5 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 font-mono text-sm sm:text-base font-semibold text-[#d93025] dark:text-[#f28b82] tabular-nums">
               {MESSY_TOKENS.map((tok) => (
                 <span key={tok}>{tok}</span>
               ))}
             </div>
-            <div className="flex items-center gap-2.5 text-sm font-semibold text-teal-700 dark:text-teal-300 whitespace-nowrap">
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            <div className="flex items-center gap-2.5 text-sm sm:text-base font-bold text-[#188038] dark:text-[#81c995] whitespace-nowrap">
+              <ArrowRight className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
               <span>Messy</span>
               <span aria-hidden="true">·</span>
               <span>Clean</span>
@@ -89,71 +117,131 @@ export function UploadStage({
           </div>
         </div>
 
-        {/* Upload Dropzone Card */}
-        <div className="lg:col-span-5 glass-panel rounded-3xl p-7 sm:p-8 flex flex-col justify-between gap-6">
-          <div>
-            <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
-              Upload CSV or Excel
-            </h2>
-            <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-300">
-              Supports <span className="font-mono font-medium">.csv</span>,{' '}
-              <span className="font-mono font-medium">.xlsx</span>, and{' '}
-              <span className="font-mono font-medium">.xls</span> up to 25 MB.
-              Runs completely in your browser.
-            </p>
+        {/* Upload / Paste Card */}
+        <div className="lg:col-span-5 glass-panel rounded-3xl p-7 sm:p-9 flex flex-col justify-between gap-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-950 dark:text-white tracking-tight">
+                {uploadMode === 'file' ? 'Upload CSV or Excel' : 'Paste raw CSV'}
+              </h2>
+              <p className="mt-1 text-sm sm:text-[15px] text-slate-600 dark:text-slate-300">
+                {uploadMode === 'file' ? (
+                  <>
+                    Supports <span className="font-mono font-semibold">.csv</span>,{' '}
+                    <span className="font-mono font-semibold">.xlsx</span>, and{' '}
+                    <span className="font-mono font-semibold">.xls</span> up to 25 MB.
+                  </>
+                ) : (
+                  'Paste comma-separated rows copied from spreadsheets or portals.'
+                )}
+              </p>
+            </div>
+            <div className="glass-subtle rounded-xl p-1 flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setUploadMode('file')}
+                className={`g-hover-ring g-hover-ring-sm inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                  uploadMode === 'file'
+                    ? 'bg-[#1a73e8] text-white dark:bg-[#4285F4]'
+                    : 'text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                File
+              </button>
+              <button
+                type="button"
+                onClick={() => setUploadMode('paste')}
+                className={`g-hover-ring g-hover-ring-sm inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                  uploadMode === 'paste'
+                    ? 'bg-[#1a73e8] text-white dark:bg-[#4285F4]'
+                    : 'text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
+                Paste
+              </button>
+            </div>
           </div>
 
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setIsDragging(true);
-            }}
-            onDragLeave={() => setIsDragging(false)}
-            onDrop={handleDrop}
-            onClick={() => inputRef.current?.click()}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
+          {uploadMode === 'file' ? (
+            <div
+              onDragOver={(e) => {
                 e.preventDefault();
-                inputRef.current?.click();
-              }
-            }}
-            aria-label="Drop CSV or Excel file here or press Enter to browse"
-            className={`flex-1 min-h-[200px] rounded-2xl border-2 border-dashed p-6 flex flex-col items-center justify-center text-center gap-3 transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-500 ${
-              isDragging
-                ? 'border-teal-500 bg-teal-500/12 dark:bg-teal-400/12 scale-[1.01]'
-                : 'border-slate-900/18 dark:border-white/20 bg-white/35 dark:bg-slate-950/25 hover:border-teal-500/70 hover:bg-white/55 dark:hover:bg-slate-900/45'
-            }`}
-          >
-            <input
-              ref={inputRef}
-              type="file"
-              accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) onUploadFile(file);
-                e.target.value = '';
+                setIsDragging(true);
               }}
-            />
-            <div className="h-14 w-14 rounded-2xl bg-teal-600/12 dark:bg-teal-400/15 flex items-center justify-center">
-              <Upload className="h-7 w-7 text-teal-700 dark:text-teal-300" aria-hidden="true" />
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={handleDrop}
+              onClick={() => inputRef.current?.click()}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  inputRef.current?.click();
+                }
+              }}
+              aria-label="Drop CSV or Excel file here or press Enter to browse"
+              className={`g-hover-ring flex-1 min-h-[210px] rounded-2xl border-2 border-dashed p-6 flex flex-col items-center justify-center text-center gap-3.5 transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4285F4] ${
+                isDragging
+                  ? 'border-[#4285F4] bg-[#4285F4]/12 scale-[1.01]'
+                  : 'border-slate-900/20 dark:border-white/22 bg-white/40 dark:bg-slate-950/30 hover:border-transparent hover:bg-white/65 dark:hover:bg-slate-900/55'
+              }`}
+            >
+              <input
+                ref={inputRef}
+                type="file"
+                accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) onUploadFile(file);
+                  e.target.value = '';
+                }}
+              />
+              <div className="h-16 w-16 rounded-2xl bg-[#4285F4]/14 dark:bg-[#4285F4]/20 flex items-center justify-center">
+                <Upload className="h-8 w-8 text-[#1a73e8] dark:text-[#8ab4f8]" aria-hidden="true" />
+              </div>
+              <div>
+                <p className="text-lg font-extrabold text-slate-950 dark:text-white">
+                  {isProcessing ? 'Validating & hashing file…' : 'Drop your dataset here'}
+                </p>
+                <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+                  or click to choose a file from your device
+                </p>
+              </div>
             </div>
-            <div>
-              <p className="text-base font-bold text-slate-950 dark:text-white">
-                {isProcessing ? 'Validating and hashing file…' : 'Drop your dataset here'}
-              </p>
-              <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-                or click to choose a file from your device
-              </p>
+          ) : (
+            <div className="flex-1 flex flex-col gap-3">
+              <input
+                type="text"
+                value={pasteName}
+                onChange={(e) => setPasteName(e.target.value)}
+                placeholder="Dataset filename (e.g., survey_2026.csv)"
+                className="glass-subtle rounded-xl px-3.5 py-2 text-sm font-mono font-semibold text-slate-950 dark:text-white focus:outline-2 focus:outline-teal-500"
+              />
+              <textarea
+                value={pasteText}
+                onChange={(e) => setPasteText(e.target.value)}
+                placeholder={`record_id,city,date,quantity\n101,Indore,2026-01-12,12\n102,pune,03/04/2026,12O`}
+                className="glass-subtle flex-1 min-h-[140px] rounded-xl p-3.5 font-mono text-xs leading-relaxed text-slate-950 dark:text-white placeholder:text-slate-500 focus:outline-2 focus:outline-teal-500 resize-none"
+              />
+              <button
+                type="button"
+                disabled={!pasteText.trim() || isProcessing}
+                onClick={handlePasteSubmit}
+                className="g-hover-ring inline-flex items-center justify-center gap-2 rounded-xl bg-[#1a73e8] hover:bg-[#1765cc] disabled:opacity-45 dark:bg-[#4285F4] dark:hover:bg-[#5c98f6] px-5 py-2.5 text-sm font-bold text-white transition-colors cursor-pointer"
+              >
+                <ClipboardPaste className="h-4 w-4" aria-hidden="true" />
+                <span>Load pasted dataset</span>
+              </button>
             </div>
-          </div>
+          )}
 
           {uploadError && (
             <div
               role="alert"
-              className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-sm font-medium text-rose-800 dark:text-rose-200"
+              className="rounded-xl border border-rose-500/35 bg-rose-500/12 px-4 py-3 text-sm font-semibold text-rose-800 dark:text-rose-200"
             >
               {uploadError}
             </div>
@@ -163,7 +251,7 @@ export function UploadStage({
             <div className="flex items-center justify-between gap-3">
               <label
                 htmlFor="sheet-select"
-                className="text-sm font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap"
+                className="text-sm font-bold text-slate-700 dark:text-slate-200 whitespace-nowrap"
               >
                 Workbook sheet
               </label>
@@ -171,7 +259,7 @@ export function UploadStage({
                 id="sheet-select"
                 value={dataset.sheetName}
                 onChange={(e) => onSelectSheet(e.target.value)}
-                className="glass-subtle rounded-xl px-3 py-2 text-sm font-medium text-slate-900 dark:text-white focus:outline-2 focus:outline-teal-500"
+                className="glass-subtle rounded-xl px-3.5 py-2 text-sm font-semibold text-slate-900 dark:text-white focus:outline-2 focus:outline-teal-500"
               >
                 {availableSheets.map((s) => (
                   <option key={s} value={s} className="bg-white dark:bg-slate-900">
@@ -186,16 +274,16 @@ export function UploadStage({
 
       {/* Loaded File Validation & SHA-256 Preservation Panel (Stages 2 & 3) */}
       {dataset && (
-        <section className="glass-panel rounded-3xl p-7 sm:p-8 space-y-6">
+        <section className="glass-panel rounded-3xl p-7 sm:p-9 space-y-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-1.5">
-              <p className="text-sm font-semibold text-teal-700 dark:text-teal-300">
+              <p className="text-sm font-bold text-teal-700 dark:text-teal-300">
                 Stages 2 &amp; 3 complete · Original file preserved unaltered
               </p>
-              <h2 className="font-display text-2xl sm:text-3xl font-bold text-slate-950 dark:text-white">
+              <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-950 dark:text-white">
                 {dataset.fileName}
               </h2>
-              <p className="text-sm text-slate-600 dark:text-slate-300 tabular-nums">
+              <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 tabular-nums font-medium">
                 {formatBytes(dataset.fileSizeBytes)} · {dataset.rows.length} rows ·{' '}
                 {dataset.headers.length} columns · Sheet {dataset.sheetName}
               </p>
@@ -203,36 +291,55 @@ export function UploadStage({
             <button
               type="button"
               onClick={onProceedToProfile}
-              className="inline-flex items-center gap-2 rounded-xl bg-teal-600 hover:bg-teal-700 dark:bg-teal-400 dark:hover:bg-teal-300 px-5 py-3 text-sm font-bold text-white dark:text-slate-950 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="g-hover-ring inline-flex items-center gap-2 rounded-xl bg-slate-950 hover:bg-slate-900 dark:bg-white dark:hover:bg-slate-100 px-6 py-3.5 text-sm sm:text-base font-bold text-white dark:text-slate-950 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <span>Inspect profile &amp; schema</span>
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              <ArrowRight className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
             </button>
           </div>
 
           <div className="grid md:grid-cols-12 gap-5">
             {/* SHA-256 Preservation Digest */}
             <div className="md:col-span-5 glass-subtle rounded-2xl p-5 flex flex-col justify-between gap-3">
-              <div className="flex items-center gap-2.5 text-sm font-bold text-slate-900 dark:text-white">
-                <Lock className="h-4 w-4 text-teal-700 dark:text-teal-300" aria-hidden="true" />
-                <span>Original SHA-256 fingerprint</span>
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                  <Lock className="h-4 w-4 text-teal-700 dark:text-teal-300" aria-hidden="true" />
+                  <span>Original SHA-256</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyHash}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold text-teal-700 dark:text-teal-300 hover:bg-teal-500/12 transition-colors cursor-pointer"
+                >
+                  {copiedHash ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                      Copy
+                    </>
+                  )}
+                </button>
               </div>
-              <p className="font-mono text-xs leading-relaxed break-all text-slate-800 dark:text-slate-200 select-all">
+              <p className="font-mono text-xs sm:text-[13px] leading-relaxed break-all text-slate-900 dark:text-slate-100 select-all">
                 {dataset.sha256}
               </p>
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                Computed in-browser with Web Crypto API before any cleaning step runs.
+                Computed locally via Web Crypto API before any cleaning rule executes.
               </p>
             </div>
 
             {/* File Validation Checks */}
-            <div className="md:col-span-7 grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            <div className="md:col-span-7 grid sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
               {dataset.validation.checks.map((check) => (
                 <div
                   key={check.name}
                   className="glass-subtle rounded-2xl p-4 flex flex-col gap-1.5"
                 >
-                  <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                  <div className="flex items-center gap-2 text-sm font-bold text-slate-950 dark:text-white">
                     {check.passed ? (
                       <CheckCircle2 className="h-4 w-4 text-teal-600 dark:text-teal-400 shrink-0" aria-hidden="true" />
                     ) : (
@@ -240,7 +347,7 @@ export function UploadStage({
                     )}
                     <span className="truncate">{check.name}</span>
                   </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-300">
+                  <p className="text-xs sm:text-[13px] text-slate-600 dark:text-slate-300">
                     {check.detail}
                   </p>
                 </div>
@@ -250,17 +357,15 @@ export function UploadStage({
         </section>
       )}
 
-      {/* Sample Messy Datasets (Slide 2 Demo + Larger Realistic Public Dataset) */}
+      {/* Sample Messy Datasets */}
       <section className="space-y-4">
-        <div className="flex flex-wrap items-end justify-between gap-2">
-          <div>
-            <h2 className="font-display text-2xl sm:text-3xl font-bold text-slate-950 dark:text-white">
-              Try a messy sample dataset
-            </h2>
-            <p className="text-sm text-slate-600 dark:text-slate-300">
-              Load the exact Slide 2 pitch deck dataset or a larger 25-row municipal supply ledger.
-            </p>
-          </div>
+        <div>
+          <h2 className="font-display text-3xl font-extrabold tracking-tight text-slate-950 dark:text-white">
+            Try a messy sample dataset
+          </h2>
+          <p className="mt-1 text-base text-slate-600 dark:text-slate-300">
+            Load the exact Slide 2 pitch deck dataset or a larger 25-row municipal supply ledger.
+          </p>
         </div>
         <div className="grid md:grid-cols-2 gap-5">
           {SAMPLE_DATASETS.map((sample) => {
@@ -268,44 +373,44 @@ export function UploadStage({
             return (
               <div
                 key={sample.id}
-                className="glass-panel rounded-3xl p-6 sm:p-7 flex flex-col justify-between gap-5"
+                className="glass-panel rounded-3xl p-7 sm:p-8 flex flex-col justify-between gap-6"
               >
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-3 text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
-                    <span className="inline-flex items-center gap-1.5">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-3 text-xs sm:text-sm font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                    <span className="inline-flex items-center gap-1.5 font-mono">
                       <FileSpreadsheet className="h-4 w-4 text-teal-700 dark:text-teal-300" aria-hidden="true" />
                       {sample.fileName}
                     </span>
                     <span>{sample.expectedRows} rows</span>
                   </div>
-                  <h3 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
+                  <h3 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-950 dark:text-white tracking-tight">
                     {sample.title}
                   </h3>
-                  <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                  <p className="text-base leading-relaxed text-slate-600 dark:text-slate-300">
                     {sample.subtitle}
                   </p>
-                  <p className="pt-1 text-xs font-mono text-slate-600 dark:text-slate-400">
+                  <p className="pt-1 text-xs font-mono font-medium text-slate-600 dark:text-slate-400">
                     {sample.highlights.join(' · ')}
                   </p>
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-4">
                   <button
                     type="button"
                     onClick={() => onLoadSample(sample)}
-                    className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`g-hover-ring inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-bold transition-colors cursor-pointer whitespace-nowrap ${
                       isLoaded
-                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950'
-                        : 'bg-teal-600 hover:bg-teal-700 dark:bg-teal-400 dark:hover:bg-teal-300 text-white dark:text-slate-950'
+                        ? 'bg-slate-950 text-white dark:bg-white dark:text-slate-950'
+                        : 'bg-[#1a73e8] hover:bg-[#1765cc] dark:bg-[#4285F4] dark:hover:bg-[#5c98f6] text-white'
                     }`}
                   >
                     <span>{isLoaded ? 'Reload sample' : 'Load dataset'}</span>
-                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                    <ArrowRight className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
                   </button>
                   {isLoaded && (
                     <button
                       type="button"
                       onClick={onProceedToProfile}
-                      className="text-sm font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer whitespace-nowrap"
+                      className="text-sm font-bold text-[#1a73e8] dark:text-[#8ab4f8] hover:underline cursor-pointer whitespace-nowrap"
                     >
                       Open profile
                     </button>
@@ -318,25 +423,25 @@ export function UploadStage({
       </section>
 
       {/* Slide 2 Common Quality Failures Overview */}
-      <section className="glass-panel rounded-3xl p-7 sm:p-8 space-y-5">
+      <section className="glass-panel rounded-3xl p-7 sm:p-9 space-y-6">
         <div>
-          <h2 className="font-display text-2xl sm:text-3xl font-bold text-slate-950 dark:text-white">
+          <h2 className="font-display text-3xl font-extrabold tracking-tight text-slate-950 dark:text-white">
             Six quality failures caught automatically
           </h2>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+          <p className="mt-1.5 text-base text-slate-600 dark:text-slate-300">
             Manual cleaning is slow and hard to reproduce. Every failure below is detected, classified, and traced back to its source row.
           </p>
         </div>
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-5 pt-2 border-t border-slate-900/10 dark:border-white/10">
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-6 pt-4 border-t border-slate-900/12 dark:border-white/12">
           {QUALITY_FAILURES.map((item, idx) => (
-            <div key={item.title} className="space-y-1">
-              <p className="text-xs font-mono font-semibold text-teal-700 dark:text-teal-300 tabular-nums">
+            <div key={item.title} className="space-y-1.5">
+              <p className="text-sm font-mono font-bold text-teal-700 dark:text-teal-300 tabular-nums">
                 0{idx + 1}.
               </p>
-              <h3 className="text-base font-bold text-slate-950 dark:text-white">
+              <h3 className="font-display text-xl font-bold text-slate-950 dark:text-white">
                 {item.title}
               </h3>
-              <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+              <p className="text-sm sm:text-[15px] leading-relaxed text-slate-600 dark:text-slate-300">
                 {item.detail}
               </p>
             </div>

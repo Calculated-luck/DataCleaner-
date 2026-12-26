@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { Download, FileJson, FileSpreadsheet, FileText, Lock, Printer } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Check, Copy, Download, FileJson, FileSpreadsheet, FileText, Lock, Printer } from 'lucide-react';
 import type {
   AuditEvent,
   PipelineRunSummary,
@@ -33,6 +33,18 @@ export function ExportReportView({
   onNotify,
 }: ExportReportViewProps) {
   const baseName = dataset.fileName.replace(/\.(csv|xlsx|xls)$/i, '');
+  const [copiedId, setCopiedId] = useState<'csv' | 'md' | null>(null);
+
+  const copyText = async (text: string, id: 'csv' | 'md', label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      onNotify(`Copied ${label} to clipboard.`);
+      window.setTimeout(() => setCopiedId(null), 1800);
+    } catch {
+      onNotify('Clipboard access blocked by browser.');
+    }
+  };
 
   const cleanedRows = useMemo(
     () => processedRows.filter((r) => r.status === 'cleaned' || r.status === 'approved_override'),
@@ -148,23 +160,23 @@ export function ExportReportView({
   };
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-8 animate-glass-in">
       <div className="flex flex-wrap items-end justify-between gap-4 no-print">
-        <div className="space-y-1">
-          <p className="text-sm font-semibold text-teal-700 dark:text-teal-300">
+        <div className="space-y-1.5">
+          <p className="text-sm sm:text-base font-bold text-teal-700 dark:text-teal-300">
             Stage 10 · Download results &amp; quality report
           </p>
-          <h1 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-950 dark:text-white">
+          <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-950 dark:text-white">
             Export trustworthy outputs
           </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-300">
+          <p className="text-base text-slate-600 dark:text-slate-300">
             Export cleaned data, quarantined rows with reason codes, audit logs, and verifiable quality reports.
           </p>
         </div>
         <button
           type="button"
           onClick={() => window.print()}
-          className="glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+          className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
         >
           <Printer className="h-4 w-4" aria-hidden="true" />
           <span>Print report</span>
@@ -191,7 +203,7 @@ export function ExportReportView({
             <button
               type="button"
               onClick={handleDownloadCleanedCsv}
-              className="inline-flex items-center gap-2 rounded-xl bg-teal-600 hover:bg-teal-700 dark:bg-teal-400 dark:hover:bg-teal-300 px-4 py-2.5 text-sm font-bold text-white dark:text-slate-950 cursor-pointer whitespace-nowrap"
+              className="g-hover-ring g-hover-ring-sm inline-flex items-center gap-2 rounded-xl bg-[#34A853] hover:bg-[#2d9249] px-4 py-2.5 text-sm font-bold text-white cursor-pointer whitespace-nowrap"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
               CSV
@@ -199,10 +211,28 @@ export function ExportReportView({
             <button
               type="button"
               onClick={handleDownloadCleanedXlsx}
-              className="glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+              className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
               Excel (.xlsx)
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void copyText(
+                  exportRowsToCsv(cleanedHeaders, cleanedRecords),
+                  'csv',
+                  'cleaned CSV'
+                )
+              }
+              className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            >
+              {copiedId === 'csv' ? (
+                <Check className="h-4 w-4 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+              ) : (
+                <Copy className="h-4 w-4" aria-hidden="true" />
+              )}
+              {copiedId === 'csv' ? 'Copied' : 'Copy'}
             </button>
           </div>
         </div>
@@ -225,7 +255,7 @@ export function ExportReportView({
             <button
               type="button"
               onClick={handleDownloadQuarantineCsv}
-              className="inline-flex items-center gap-2 rounded-xl bg-rose-600 hover:bg-rose-700 dark:bg-rose-500 px-4 py-2.5 text-sm font-bold text-white cursor-pointer whitespace-nowrap"
+              className="g-hover-ring g-hover-ring-sm inline-flex items-center gap-2 rounded-xl bg-[#EA4335] hover:bg-[#d33426] px-4 py-2.5 text-sm font-bold text-white cursor-pointer whitespace-nowrap"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
               CSV
@@ -233,7 +263,7 @@ export function ExportReportView({
             <button
               type="button"
               onClick={handleDownloadQuarantineXlsx}
-              className="glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+              className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
               Excel (.xlsx)
@@ -259,7 +289,7 @@ export function ExportReportView({
             <button
               type="button"
               onClick={handleDownloadAuditCsv}
-              className="glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+              className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
               CSV
@@ -267,7 +297,7 @@ export function ExportReportView({
             <button
               type="button"
               onClick={handleDownloadAuditJson}
-              className="glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+              className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
               JSON
@@ -293,7 +323,7 @@ export function ExportReportView({
             <button
               type="button"
               onClick={handleDownloadHtmlReport}
-              className="inline-flex items-center gap-2 rounded-xl bg-slate-950 text-white dark:bg-white dark:text-slate-950 px-4 py-2.5 text-sm font-bold hover:opacity-90 cursor-pointer whitespace-nowrap"
+              className="g-hover-ring inline-flex items-center gap-2 rounded-xl bg-slate-950 text-white dark:bg-white dark:text-slate-950 px-4 py-2.5 text-sm font-bold hover:opacity-95 cursor-pointer whitespace-nowrap"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
               HTML report
@@ -301,7 +331,7 @@ export function ExportReportView({
             <button
               type="button"
               onClick={handleDownloadMarkdown}
-              className="glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+              className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
               Markdown (.md)
@@ -309,10 +339,22 @@ export function ExportReportView({
             <button
               type="button"
               onClick={handleDownloadManifestJson}
-              className="glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+              className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
               Full manifest (.json)
+            </button>
+            <button
+              type="button"
+              onClick={() => void copyText(markdownPreview, 'md', 'Markdown report')}
+              className="glass-subtle inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            >
+              {copiedId === 'md' ? (
+                <Check className="h-4 w-4 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+              ) : (
+                <Copy className="h-4 w-4" aria-hidden="true" />
+              )}
+              {copiedId === 'md' ? 'Copied' : 'Copy MD'}
             </button>
           </div>
         </div>
@@ -334,7 +376,7 @@ export function ExportReportView({
           <button
             type="button"
             onClick={handleDownloadOriginal}
-            className="glass-subtle inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
           >
             <Download className="h-4 w-4" aria-hidden="true" />
             Download original CSV

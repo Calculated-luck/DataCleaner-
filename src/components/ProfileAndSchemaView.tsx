@@ -10,6 +10,8 @@ import {
   CartesianGrid,
   Cell,
   Legend,
+  Pie,
+  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -30,6 +32,7 @@ interface ProfileAndSchemaViewProps {
   afterProfile: DatasetProfile;
   schema: ColumnSchemaRule[];
   isDark: boolean;
+  rowSplitCounts: { cleaned: number; override: number; quarantined: number; excluded: number };
   onUpdateSchema: (next: ColumnSchemaRule[]) => void;
   onResetSchema: () => void;
   onRerunPipeline: () => void;
@@ -50,6 +53,7 @@ export function ProfileAndSchemaView({
   afterProfile,
   schema,
   isDark,
+  rowSplitCounts,
   onUpdateSchema,
   onResetSchema,
   onRerunPipeline,
@@ -96,26 +100,37 @@ export function ProfileAndSchemaView({
   const tooltipBg = isDark ? 'rgba(15, 29, 48, 0.94)' : 'rgba(255, 255, 255, 0.96)';
   const tooltipBorder = isDark ? 'rgba(226, 240, 255, 0.18)' : 'rgba(13, 27, 42, 0.12)';
 
+  const splitData = useMemo(
+    () =>
+      [
+        { name: 'Cleaned', value: rowSplitCounts.cleaned, color: '#34A853' },
+        { name: 'Override', value: rowSplitCounts.override, color: '#4285F4' },
+        { name: 'Quarantined', value: rowSplitCounts.quarantined, color: '#EA4335' },
+        { name: 'Excluded', value: rowSplitCounts.excluded, color: isDark ? '#94a3b8' : '#64748b' },
+      ].filter((d) => d.value > 0),
+    [rowSplitCounts, isDark]
+  );
+
   return (
-    <div className="space-y-8">
+    <div className="space-y-8 animate-glass-in">
       {/* Header Row */}
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <div className="space-y-1">
-          <p className="text-sm font-semibold text-teal-700 dark:text-teal-300">
+        <div className="space-y-1.5">
+          <p className="text-sm sm:text-base font-bold text-teal-700 dark:text-teal-300">
             Stages 4, 5 &amp; 6 · Profile, schema validation &amp; issue detection
           </p>
-          <h1 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-950 dark:text-white">
+          <h1 className="font-display text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-950 dark:text-white">
             Dataset profile &amp; schema rules
           </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-300">
-            Measured before cleaning on <span className="font-mono font-medium">{dataset.fileName}</span>.
+          <p className="text-base text-slate-600 dark:text-slate-300">
+            Measured before cleaning on <span className="font-mono font-semibold">{dataset.fileName}</span>.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
             onClick={onRerunPipeline}
-            className="glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-slate-900 dark:text-white hover:bg-white/75 dark:hover:bg-slate-800/75 transition-colors cursor-pointer whitespace-nowrap"
+            className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-slate-900 dark:text-white hover:bg-white/75 dark:hover:bg-slate-800/75 transition-colors cursor-pointer whitespace-nowrap"
           >
             <RefreshCw className="h-4 w-4" aria-hidden="true" />
             <span>Re-validate</span>
@@ -123,7 +138,7 @@ export function ProfileAndSchemaView({
           <button
             type="button"
             onClick={onProceedToRules}
-            className="inline-flex items-center gap-2 rounded-xl bg-teal-600 hover:bg-teal-700 dark:bg-teal-400 dark:hover:bg-teal-300 px-5 py-2.5 text-sm font-bold text-white dark:text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
+            className="g-hover-ring inline-flex items-center gap-2 rounded-xl bg-slate-950 hover:bg-slate-900 dark:bg-white dark:hover:bg-slate-100 px-5 py-2.5 text-sm font-bold text-white dark:text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
           >
             <span>Configure safe rules</span>
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -174,17 +189,65 @@ export function ProfileAndSchemaView({
         </div>
       </div>
 
-      {/* Charts Row */}
-      <div className="grid lg:grid-cols-2 gap-6">
+      {/* Charts Row — 3 Balanced Visuals */}
+      <div className="grid lg:grid-cols-12 gap-6">
+        {/* Record Split Donut */}
+        <div className="lg:col-span-4 glass-panel rounded-3xl p-6 space-y-4 flex flex-col justify-between">
+          <div>
+            <h2 className="font-display text-xl font-bold text-slate-950 dark:text-white">
+              Row outcome split
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Live partition across Cleaned, Override, Quarantine &amp; Excluded.
+            </p>
+          </div>
+          <div className="h-56 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie
+                  data={splitData}
+                  dataKey="value"
+                  nameKey="name"
+                  innerRadius={52}
+                  outerRadius={84}
+                  paddingAngle={3}
+                  stroke="none"
+                >
+                  {splitData.map((entry) => (
+                    <Cell key={entry.name} fill={entry.color} />
+                  ))}
+                </Pie>
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: tooltipBg,
+                    border: `1px solid ${tooltipBorder}`,
+                    borderRadius: '12px',
+                    color: isDark ? '#f1f6fb' : '#0d1b2a',
+                    fontSize: '12px',
+                  }}
+                />
+              </PieChart>
+            </ResponsiveContainer>
+          </div>
+          <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs tabular-nums">
+            {splitData.map((d) => (
+              <div key={d.name} className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-700 dark:text-slate-300">{d.name}</span>
+                <span className="font-mono font-bold text-slate-950 dark:text-white">{d.value}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
         {/* Detected Issue Breakdown */}
-        <div className="glass-panel rounded-3xl p-6 space-y-4">
+        <div className="lg:col-span-4 glass-panel rounded-3xl p-6 space-y-4">
           <div className="flex items-start justify-between gap-3">
             <div>
               <h2 className="font-display text-xl font-bold text-slate-950 dark:text-white">
-                Detected issues by category
+                Issues by category
               </h2>
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                Red = invalid or duplicate · Amber = missing or inconsistent
+                Red = invalid · Amber = missing / ambiguous
               </p>
             </div>
             <BarChart3 className="h-5 w-5 text-slate-500 dark:text-slate-400 shrink-0" aria-hidden="true" />
@@ -195,20 +258,20 @@ export function ProfileAndSchemaView({
               No quality issues detected under current schema rules.
             </div>
           ) : (
-            <div className="h-72 w-full">
+            <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
                   data={issueChartData}
                   layout="vertical"
-                  margin={{ top: 4, right: 20, left: 10, bottom: 4 }}
+                  margin={{ top: 4, right: 16, left: 6, bottom: 4 }}
                 >
                   <CartesianGrid stroke={gridColor} horizontal={false} />
-                  <XAxis type="number" allowDecimals={false} tick={{ fill: axisColor, fontSize: 12 }} />
+                  <XAxis type="number" allowDecimals={false} tick={{ fill: axisColor, fontSize: 11 }} />
                   <YAxis
                     type="category"
                     dataKey="label"
-                    width={126}
-                    tick={{ fill: axisColor, fontSize: 12 }}
+                    width={110}
+                    tick={{ fill: axisColor, fontSize: 11 }}
                   />
                   <Tooltip
                     contentStyle={{
@@ -219,11 +282,11 @@ export function ProfileAndSchemaView({
                       fontSize: '12px',
                     }}
                   />
-                  <Bar dataKey="count" radius={[0, 8, 8, 0]} maxBarSize={24}>
+                  <Bar dataKey="count" radius={[0, 8, 8, 0]} maxBarSize={22}>
                     {issueChartData.map((entry) => (
                       <Cell
                         key={entry.code}
-                        fill={entry.isInvalid ? (isDark ? '#fb7185' : '#e11d48') : (isDark ? '#fbbf24' : '#d97706')}
+                        fill={entry.isInvalid ? '#EA4335' : '#FBBC05'}
                       />
                     ))}
                   </Bar>
@@ -234,21 +297,21 @@ export function ProfileAndSchemaView({
         </div>
 
         {/* Column Completeness Before vs After */}
-        <div className="glass-panel rounded-3xl p-6 space-y-4">
+        <div className="lg:col-span-4 glass-panel rounded-3xl p-6 space-y-4">
           <div>
             <h2 className="font-display text-xl font-bold text-slate-950 dark:text-white">
-              Column completeness (before vs. after)
+              Completeness gain
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Percentage of populated, non-null values in each column.
+              Populated cells before vs. after cleaning.
             </p>
           </div>
-          <div className="h-72 w-full">
+          <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={completenessData} margin={{ top: 8, right: 16, left: -12, bottom: 10 }}>
+              <BarChart data={completenessData} margin={{ top: 8, right: 10, left: -16, bottom: 10 }}>
                 <CartesianGrid stroke={gridColor} vertical={false} />
-                <XAxis dataKey="column" tick={{ fill: axisColor, fontSize: 12 }} />
-                <YAxis domain={[0, 100]} tick={{ fill: axisColor, fontSize: 12 }} unit="%" />
+                <XAxis dataKey="column" tick={{ fill: axisColor, fontSize: 11 }} />
+                <YAxis domain={[0, 100]} tick={{ fill: axisColor, fontSize: 11 }} unit="%" />
                 <Tooltip
                   formatter={(v) => [`${v}%`, '']}
                   contentStyle={{
@@ -259,20 +322,20 @@ export function ProfileAndSchemaView({
                     fontSize: '12px',
                   }}
                 />
-                <Legend wrapperStyle={{ fontSize: '12px' }} />
+                <Legend wrapperStyle={{ fontSize: '11px' }} />
                 <Bar
                   dataKey="before"
-                  name="Before cleaning"
+                  name="Before"
                   fill={isDark ? '#64748b' : '#94a3b8'}
                   radius={[6, 6, 0, 0]}
-                  maxBarSize={28}
+                  maxBarSize={22}
                 />
                 <Bar
                   dataKey="after"
-                  name="Cleaned output"
-                  fill={isDark ? '#2dd4bf' : '#0d9488'}
+                  name="Cleaned"
+                  fill="#4285F4"
                   radius={[6, 6, 0, 0]}
-                  maxBarSize={28}
+                  maxBarSize={22}
                 />
               </BarChart>
             </ResponsiveContainer>
@@ -305,12 +368,14 @@ export function ProfileAndSchemaView({
             <thead>
               <tr className="border-b border-slate-900/12 dark:border-white/14 text-xs font-semibold text-slate-600 dark:text-slate-300">
                 <th className="py-3 pr-4">Column</th>
-                <th className="py-3 px-3">Expected type</th>
-                <th className="py-3 px-3">Required</th>
-                <th className="py-3 px-3">Unique</th>
-                <th className="py-3 px-3">Min bound</th>
-                <th className="py-3 px-3">Casing</th>
-                <th className="py-3 pl-3 text-right">Missing / Unique</th>
+                <th className="py-3 px-2.5">Expected type</th>
+                <th className="py-3 px-2.5">Required</th>
+                <th className="py-3 px-2.5">Unique</th>
+                <th className="py-3 px-2.5">Min bound</th>
+                <th className="py-3 px-2.5">Casing</th>
+                <th className="py-3 px-2.5">Allowed values</th>
+                <th className="py-3 px-2.5">Regex pattern</th>
+                <th className="py-3 pl-3 text-right">Stats</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-900/8 dark:divide-white/8">
@@ -395,8 +460,39 @@ export function ProfileAndSchemaView({
                         <span className="text-xs text-slate-400 dark:text-slate-500">—</span>
                       )}
                     </td>
+                    <td className="py-3 px-2.5">
+                      <input
+                        type="text"
+                        placeholder="e.g. Indore, Bhopal"
+                        value={(colRule.allowedValues || []).join(', ')}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          const arr = raw
+                            .split(',')
+                            .map((s) => s.trim())
+                            .filter(Boolean);
+                          updateCol(colRule.column, {
+                            allowedValues: arr.length > 0 ? arr : undefined,
+                          });
+                        }}
+                        className="glass-subtle w-36 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400"
+                      />
+                    </td>
+                    <td className="py-3 px-2.5">
+                      <input
+                        type="text"
+                        placeholder="^[A-Z]+$"
+                        value={colRule.pattern || ''}
+                        onChange={(e) =>
+                          updateCol(colRule.column, {
+                            pattern: e.target.value || undefined,
+                          })
+                        }
+                        className="glass-subtle w-28 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-white placeholder:text-slate-400"
+                      />
+                    </td>
                     <td className="py-3 pl-3 text-right font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                      {profile ? `${profile.missingCount} missing · ${profile.uniqueCount} unique` : '—'}
+                      {profile ? `${profile.missingCount} miss · ${profile.uniqueCount} uniq` : '—'}
                     </td>
                   </tr>
                 );
