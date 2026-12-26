@@ -6,7 +6,9 @@ export type StructuredEventType =
   | 'checksum_failure'
   | 'retry_count'
   | 'reconciliation_complete'
-  | 'retention_pruned';
+  | 'retention_pruned'
+  | 'rules_config_change'
+  | 'rules_preview_executed';
 
 export interface StructuredEvent {
   id: number;
@@ -30,6 +32,15 @@ const ALLOWED_KEYS_BY_TYPE: Readonly<Record<StructuredEventType, ReadonlySet<str
     'durationMs',
   ]),
   retention_pruned: new Set(['removedCount', 'keptCount', 'maxFiles', 'protectedActive']),
+  rules_config_change: new Set(['action', 'category', 'ruleCount', 'revision', 'outcome']),
+  rules_preview_executed: new Set([
+    'durationMs',
+    'sampledCount',
+    'modifiedCells',
+    'truncated',
+    'redactedCount',
+    'strategy',
+  ]),
 };
 
 const FORBIDDEN_KEY_RE =

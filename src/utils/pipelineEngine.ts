@@ -17,6 +17,17 @@ import type {
   RuleRecipePreset,
 } from '../types/pipeline';
 import { computeSha256FromText } from './hash';
+import {
+  buildExecutionPlan,
+  listCategories,
+  previewRules,
+  type PreviewOptions,
+  type PreviewResult,
+  type RuleCategoryDefinition,
+  type RuleConfig,
+  type RuleExecutionPlan,
+  type RuleScope,
+} from './rulesEngine';
 
 const NULL_TOKENS = new Set(['null', 'n/a', 'na', 'none', 'nil', 'nan', '??', '?', '--', 'missing', 'undefined']);
 
@@ -2015,3 +2026,279 @@ export function clearSavedRuns(): void {
     // ignore
   }
 }
+
+/**
+ * Translates CleanData's pipeline CleaningRuleConfig and ColumnSchemaRule[] into
+ * typed, dependency-aware RulesEngine RuleConfig[] entries without altering
+ * runCleaningPipeline behavior.
+ */
+export function cleaningRulesToRuleConfigs(
+  rules: CleaningRuleConfig,
+  schema: readonly ColumnSchemaRule[],
+  scope: RuleScope = {}
+): RuleConfig[] {
+  const now = '1970-01-01T00:00:00.000Z';
+  const normalizedScope: RuleScope = {
+    tenantId: scope.tenantId?.trim() || 'default',
+    datasetId: scope.datasetId?.trim() || '*',
+    schemaVersion: scope.schemaVersion?.trim() || rules.version || '*',
+  };
+  const configs: RuleConfig[] = [];
+  let priority = 10;
+
+  // 1. Formatting rules
+  if (rules.trimWhitespace || rules.normalizeTextCasing) {
+    if (schema.length > 0) {
+      for (const col of schema) {
+        const casing =
+          !rules.normalizeTextCasing || col.casingMode === 'none'
+            ? 'preserve'
+            : col.casingMode;
+        const trim = rules.trimWhitespace && col.trimWhitespace;
+        if (trim || casing !== 'preserve') {
+          configs.push({
+            ruleId: `fmt:${col.column}`,
+            category: 'formatting',
+            name: `Format ${col.column}`,
+            targetFields: [col.column],
+            params: {
+              trimWhitespace: trim,
+              collapseWhitespace: trim,
+              unicodeNormalize: true,
+              casingMode: casing,
+            },
+            enabled: true,
+            priority,
+            severity: 'warning',
+            scope: normalizedScope,
+            createdAt: now,
+            updatedAt: now,
+          });
+          priority += 10;
+        }
+      }
+    } else if (rules.trimWhitespace) {
+      configs.push({
+        ruleId: 'fmt:all',
+        category: 'formatting',
+        name: 'Global whitespace formatting',
+        targetFields: ['*'],
+        params: {
+          trimWhitespace: true,
+          collapseWhitespace: true,
+          unicodeNormalize: true,
+          casingMode: 'preserve',
+        },
+        enabled: true,
+        priority,
+        severity: 'warning',
+        scope: normalizedScope,
+        createdAt: now,
+        updatedAt: now,
+      });
+      priority += 10;
+    }
+  }
+
+  // 2. Missing value policies
+  if (rules.normalizeNullTokens || rules.quarantineMissingRequired || rules.quarantineMissingOptional) {
+    const requiredCols = schema.filter((c) => c.required).map((c) => c.column);
+    const optionalCols = schema.filter((c) => !c.required).map((c) => c.column);
+
+    if (requiredCols.length > 0 && (rules.quarantineMissingRequired || rules.normalizeNullTokens)) {
+      configs.push({
+        ruleId: 'missing:required',
+        category: 'missing_values',
+        name: 'Required fields null policy',
+        targetFields: requiredCols,
+        params: {
+          policy: rules.quarantineMissingRequired ? 'flag_quarantine' : 'standardize_empty',
+          standardizeEmpty: rules.normalizeNullTokens,
+        },
+        enabled: true,
+        priority,
+        severity: rules.quarantineMissingRequired ? 'invalid' : 'warning',
+        scope: normalizedScope,
+        createdAt: now,
+        updatedAt: now,
+      });
+      priority += 10;
+    }
+
+    if (optionalCols.length > 0 && (rules.quarantineMissingOptional || rules.normalizeNullTokens)) {
+      configs.push({
+        ruleId: 'missing:optional',
+        category: 'missing_values',
+        name: 'Optional fields null policy',
+        targetFields: optionalCols,
+        params: {
+          policy: rules.quarantineMissingOptional ? 'flag_quarantine' : 'standardize_empty',
+          standardizeEmpty: rules.normalizeNullTokens,
+        },
+        enabled: true,
+        priority,
+        severity: rules.quarantineMissingOptional ? 'invalid' : 'warning',
+        scope: normalizedScope,
+        createdAt: now,
+        updatedAt: now,
+      });
+      priority += 10;
+    }
+
+    if (schema.length === 0 && rules.normalizeNullTokens) {
+      configs.push({
+        ruleId: 'missing:all',
+        category: 'missing_values',
+        name: 'Global null token normalization',
+        targetFields: ['*'],
+        params: {
+          policy: 'standardize_empty',
+          standardizeEmpty: true,
+        },
+        enabled: true,
+        priority,
+        severity: 'warning',
+        scope: normalizedScope,
+        createdAt: now,
+        updatedAt: now,
+      });
+      priority += 10;
+    }
+  }
+
+  // 3. Type coercion & constraints per schema column
+  for (const col of schema) {
+    const mappedType =
+      col.expectedType === 'number'
+        ? 'float'
+        : col.expectedType === 'email'
+        ? 'string'
+        : col.expectedType;
+
+    if (
+      col.expectedType !== 'string' &&
+      (col.expectedType !== 'date' || rules.parseUnambiguousDates)
+    ) {
+      configs.push({
+        ruleId: `coerce:${col.column}`,
+        category: 'type_coercion',
+        name: `Coerce ${col.column} (${mappedType})`,
+        targetFields: [col.column],
+        params: {
+          targetType: mappedType,
+          strictMode: true,
+          locale: col.expectedType === 'date' ? rules.dateDisambiguation : 'strict_quarantine',
+          allowThousandsSeparator: true,
+        },
+        enabled: true,
+        priority,
+        severity: 'invalid',
+        scope: normalizedScope,
+        createdAt: now,
+        updatedAt: now,
+      });
+      priority += 10;
+    }
+
+    const effectiveMin =
+      col.allowNegative === false ? Math.max(col.min ?? 0, 0) : col.min;
+    const hasConstraints =
+      effectiveMin !== undefined ||
+      col.max !== undefined ||
+      (col.allowedValues && col.allowedValues.length > 0) ||
+      Boolean(col.pattern) ||
+      col.expectedType === 'email';
+
+    if (hasConstraints) {
+      configs.push({
+        ruleId: `constraint:${col.column}`,
+        category: 'constraints',
+        name: `Validate ${col.column}`,
+        targetFields: [col.column],
+        params: {
+          minValue: effectiveMin,
+          maxValue: col.max,
+          enumAllowlist: col.allowedValues && col.allowedValues.length > 0 ? [...col.allowedValues] : undefined,
+          regexPattern:
+            col.pattern || (col.expectedType === 'email' ? '^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$' : undefined),
+        },
+        enabled: true,
+        priority,
+        severity: rules.quarantineOutOfRange ? 'invalid' : 'warning',
+        scope: normalizedScope,
+        createdAt: now,
+        updatedAt: now,
+      });
+      priority += 10;
+    }
+  }
+
+  // 4. Deduplication rules
+  if (rules.deduplicateExactRows) {
+    const keyFields = schema.length > 0 ? schema.map((c) => c.column) : ['*'];
+    configs.push({
+      ruleId: 'dedup:exact_rows',
+      category: 'deduplication',
+      name: 'Exact duplicate row elimination',
+      targetFields: keyFields,
+      params: {
+        keyFields: schema.length > 0 ? schema.map((c) => c.column) : [],
+        matchMode: 'exact',
+        keepPolicy: 'first',
+      },
+      enabled: true,
+      priority,
+      severity: 'invalid',
+      scope: normalizedScope,
+      createdAt: now,
+      updatedAt: now,
+    });
+    priority += 10;
+  }
+
+  if (rules.quarantineDuplicateKeys && rules.primaryKeyColumn) {
+    configs.push({
+      ruleId: `dedup:pk:${rules.primaryKeyColumn}`,
+      category: 'deduplication',
+      name: `Primary key uniqueness (${rules.primaryKeyColumn})`,
+      targetFields: [rules.primaryKeyColumn],
+      params: {
+        keyFields: [rules.primaryKeyColumn],
+        matchMode: 'normalized',
+        keepPolicy: 'flag',
+      },
+      enabled: true,
+      priority,
+      severity: 'invalid',
+      scope: normalizedScope,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  return configs;
+}
+
+export function buildPipelineExecutionPlan(
+  rules: CleaningRuleConfig,
+  schema: readonly ColumnSchemaRule[],
+  scope?: RuleScope
+): RuleExecutionPlan {
+  const configs = cleaningRulesToRuleConfigs(rules, schema, scope);
+  return buildExecutionPlan(configs, scope);
+}
+
+export async function previewCleaningPipeline(
+  dataset: PreservedDataset,
+  rules: CleaningRuleConfig,
+  schema: readonly ColumnSchemaRule[],
+  options: PreviewOptions = {}
+): Promise<PreviewResult> {
+  const configs = cleaningRulesToRuleConfigs(rules, schema, options.scope);
+  return previewRules(dataset, configs, options);
+}
+
+export function getPipelineRuleCategoryMetadata(): RuleCategoryDefinition[] {
+  return listCategories();
+}
+
