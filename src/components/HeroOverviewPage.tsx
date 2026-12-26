@@ -1,73 +1,226 @@
-import { ArrowRight } from 'lucide-react';
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
-import type { DatasetProfile, WorkspaceTab } from '../types/pipeline';
+import { useMemo } from 'react';
+import { AlertTriangle, ArrowRight, CheckCircle2 } from 'lucide-react';
+import type { DatasetProfile, ProcessedRow, WorkspaceTab } from '../types/pipeline';
+import { ISSUE_CODE_LABEL } from '../utils/pipelineEngine';
+import { Button } from './ui';
 
 interface HeroOverviewPageProps {
-  isDark: boolean;
   beforeProfile: DatasetProfile | null;
   afterProfile: DatasetProfile | null;
   rowSplitCounts: { cleaned: number; override: number; quarantined: number; excluded: number };
+  processedRows?: ProcessedRow[];
+  isLoading?: boolean;
   onNavigate: (tab: WorkspaceTab) => void;
 }
 
-const QUALITY_CURVE_DATA = [
-  { stage: 'Raw', clean: 20, issues: 80 },
-  { stage: 'Validate', clean: 34, issues: 66 },
-  { stage: 'Profile', clean: 46, issues: 54 },
-  { stage: 'Schema', clean: 62, issues: 38 },
-  { stage: 'Rules', clean: 79, issues: 21 },
-  { stage: 'Quarantine', clean: 92, issues: 8 },
-  { stage: 'Verified', clean: 100, issues: 0 },
-];
+interface PreviewExample {
+  id: string;
+  column: string;
+  sourceRow?: number;
+  before: string;
+  after: string;
+  outcome: 'cleaned' | 'quarantined';
+  note: string;
+}
 
 const PRODUCT_PILLARS = [
   {
     index: '01.',
-    colorClass: 'text-[#4285F4]',
+    colorClass: 'text-primary',
     title: 'Quarantine first',
     detail: 'Ambiguous records are isolated with reason codes, never silently dropped.',
   },
   {
     index: '02.',
-    colorClass: 'text-[#34A853]',
+    colorClass: 'text-success',
     title: 'Row-level provenance',
     detail: 'Every edit traces back to its unaltered source row with SHA-256 proof.',
   },
   {
     index: '03.',
-    colorClass: 'text-[#d99b00] dark:text-[#FBBC05]',
+    colorClass: 'text-attention',
     title: 'Repeatable runs',
     detail: 'Same input and rule version always produce identical, comparable outputs.',
   },
 ];
 
+function buildPreviewExamples(
+  processedRows: ProcessedRow[] | undefined,
+  beforeProfile: DatasetProfile
+): PreviewExample[] {
+  const examples: PreviewExample[] = [];
+
+  if (processedRows && processedRows.length > 0) {
+    // 1. Collect real cleaned cell transformations
+    const cleanedTransformations: PreviewExample[] = [];
+    for (const row of processedRows) {
+      if (row.status !== 'cleaned' && row.status !== 'approved_override') continue;
+      for (const col of Object.keys(row.originalValues)) {
+        const before = row.originalValues[col] ?? '';
+        const after = row.cleanedValues[col] ?? '';
+        if (before !== after) {
+          cleanedTransformations.push({
+            id: `c-${row.sourceRow}-${col}`,
+            column: col,
+            sourceRow: row.sourceRow,
+            before: before === '' ? '(missing)' : before,
+            after: after === '' ? '(empty)' : after,
+            outcome: 'cleaned',
+            note: 'Normalized',
+          });
+        }
+      }
+    }
+
+    // 2. Collect real quarantined issues (prefer cell-specific values)
+    const quarantinedItems: PreviewExample[] = [];
+    for (const row of processedRows) {
+      if (row.status !== 'quarantined') continue;
+      for (const issue of row.issues) {
+        if (issue.column === '*') continue;
+        const raw = row.originalValues[issue.column] ?? issue.rawValue;
+        quarantinedItems.push({
+          id: `q-${row.sourceRow}-${issue.column}-${issue.code}`,
+          column: issue.column,
+          sourceRow: row.sourceRow,
+          before: raw.trim() === '' ? '(missing)' : raw,
+          after: 'Quarantined',
+          outcome: 'quarantined',
+          note: ISSUE_CODE_LABEL[issue.code] || issue.code,
+        });
+      }
+    }
+
+    // Also include auto-cleaned cells from quarantined rows if no fully-cleaned row was transformed
+    if (cleanedTransformations.length === 0) {
+      for (const row of processedRows) {
+        for (const col of Object.keys(row.originalValues)) {
+          const before = row.originalValues[col] ?? '';
+          const after = row.cleanedValues[col] ?? '';
+          if (before !== after && !row.issues.some((i) => i.column === col)) {
+            cleanedTransformations.push({
+              id: `qc-${row.sourceRow}-${col}`,
+              column: col,
+              sourceRow: row.sourceRow,
+              before: before === '' ? '(missing)' : before,
+              after: after === '' ? '(empty)' : after,
+              outcome: 'cleaned',
+              note: 'Normalized',
+            });
+          }
+        }
+      }
+    }
+
+    // Mix up to 3: prefer 2 cleaned + 1 quarantined or 1 cleaned + 2 quarantined so both outcomes show
+    const taken = new Set<string>();
+    const pick = (item: PreviewExample) => {
+      if (examples.length >= 3 || taken.has(`${item.column}:${item.before}`)) return;
+      taken.add(`${item.column}:${item.before}`);
+      examples.push(item);
+    };
+
+    if (cleanedTransformations.length > 0) pick(cleanedTransformations[0]);
+    if (quarantinedItems.length > 0) pick(quarantinedItems[0]);
+    if (cleanedTransformations.length > 1) pick(cleanedTransformations[1]);
+    if (quarantinedItems.length > 1) pick(quarantinedItems[1]);
+    cleanedTransformations.forEach(pick);
+    quarantinedItems.forEach(pick);
+  }
+
+  // Fill remaining slots from live profile sample values if dataset has fewer than 3 changes/flags
+  if (examples.length < 3) {
+    for (const col of beforeProfile.columns) {
+      if (examples.length >= 3) break;
+      const sample = col.sampleValues[0];
+      if (!sample) continue;
+      const hasIssues = col.invalidTypeCount > 0 || col.missingCount > 0;
+      examples.push({
+        id: `p-${col.column}`,
+        column: col.column,
+        before: sample,
+        after: hasIssues ? 'Needs review' : sample,
+        outcome: hasIssues ? 'quarantined' : 'cleaned',
+        note: hasIssues
+          ? `${col.missingCount + col.invalidTypeCount} flagged`
+          : 'Verified clean',
+      });
+    }
+  }
+
+  return examples.slice(0, 3);
+}
+
+function LivePanelSkeleton() {
+  return (
+    <div
+      role="status"
+      aria-busy="true"
+      aria-label="Loading live dataset preview"
+      className="glass-panel rounded-3xl p-6 sm:p-8 flex flex-col justify-between gap-6 animate-pulse"
+    >
+      <div className="space-y-2">
+        <div className="h-7 w-56 rounded-lg bg-border" />
+        <div className="h-4 w-72 max-w-full rounded bg-border" />
+      </div>
+
+      <div className="space-y-2.5">
+        {[0, 1, 2].map((i) => (
+          <div
+            key={i}
+            className="rounded-2xl bg-surface border border-border p-3.5 flex items-center justify-between gap-3"
+          >
+            <div className="space-y-1.5 flex-1">
+              <div className="h-3 w-20 rounded bg-border" />
+              <div className="h-4 w-44 max-w-full rounded bg-border" />
+            </div>
+            <div className="h-6 w-20 rounded-md bg-border shrink-0" />
+          </div>
+        ))}
+      </div>
+
+      <div className="space-y-4 pt-4 border-t border-border">
+        <div className="space-y-2">
+          <div className="h-3.5 w-40 rounded bg-border" />
+          <div className="h-2.5 w-full rounded-full bg-border" />
+        </div>
+        <div className="space-y-2">
+          <div className="h-3.5 w-48 rounded bg-border" />
+          <div className="h-3 w-full rounded-full bg-border" />
+        </div>
+      </div>
+      <span className="sr-only">Loading dataset summary…</span>
+    </div>
+  );
+}
+
 export function HeroOverviewPage({
-  isDark,
   beforeProfile,
   afterProfile,
   rowSplitCounts,
+  processedRows,
+  isLoading = false,
   onNavigate,
 }: HeroOverviewPageProps) {
-  const axisColor = isDark ? '#cad5e8' : '#334155';
-  const gridColor = isDark ? 'rgba(226, 238, 255, 0.11)' : 'rgba(15, 23, 42, 0.08)';
-  const tooltipBg = isDark ? 'rgba(12, 17, 28, 0.94)' : 'rgba(255, 255, 255, 0.96)';
-  const tooltipBorder = isDark ? 'rgba(226, 238, 255, 0.18)' : 'rgba(15, 23, 42, 0.12)';
+  const showSkeleton = isLoading || !beforeProfile || !afterProfile;
 
-  const beforePct = beforeProfile ? beforeProfile.completenessPct : 85;
-  const afterPct = afterProfile ? afterProfile.completenessPct : 100;
-  const totalRows =
-    rowSplitCounts.cleaned +
-    rowSplitCounts.override +
-    rowSplitCounts.quarantined +
-    rowSplitCounts.excluded;
+  const cleanCount = rowSplitCounts.cleaned + rowSplitCounts.override;
+  const quarantinedCount = rowSplitCounts.quarantined;
+  const excludedCount = rowSplitCounts.excluded;
+  const totalRows = cleanCount + quarantinedCount + excludedCount;
+
+  const cleanPct = totalRows > 0 ? (cleanCount / totalRows) * 100 : 0;
+  const quarantinedPct = totalRows > 0 ? (quarantinedCount / totalRows) * 100 : 0;
+  const excludedPct = totalRows > 0 ? (excludedCount / totalRows) * 100 : 0;
+
+  const examples = useMemo(
+    () => (beforeProfile ? buildPreviewExamples(processedRows, beforeProfile) : []),
+    [processedRows, beforeProfile]
+  );
+
+  const beforePct = beforeProfile?.completenessPct ?? 0;
+  const afterPct = afterProfile?.completenessPct ?? 0;
+  const deltaPct = afterPct - beforePct;
 
   return (
     <div className="space-y-10 sm:space-y-14 py-4 sm:py-8 animate-glass-in">
@@ -75,38 +228,38 @@ export function HeroOverviewPage({
       <section className="grid lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
         {/* Left Copy Column */}
         <div className="lg:col-span-6 flex flex-col justify-center gap-7 sm:gap-8">
-          <p className="text-sm sm:text-base font-bold text-[#1a73e8] dark:text-[#8ab4f8] tracking-wide">
+          <p className="text-sm sm:text-base font-bold text-primary tracking-wide">
             CleanData · Public Dataset Pipeline
           </p>
 
-          <h1 className="font-display text-5xl sm:text-6xl xl:text-[4.9rem] font-extrabold leading-[0.98] tracking-tight text-slate-950 dark:text-white">
+          <h1 className="font-display text-5xl sm:text-6xl xl:text-[4.9rem] font-extrabold leading-[0.98] tracking-tight text-text">
             Clean data.{' '}
             <span className="prism-text">Zero guesswork.</span>
           </h1>
 
-          <p className="text-lg sm:text-2xl leading-relaxed text-slate-700 dark:text-slate-200 max-w-xl font-medium">
+          <p className="text-lg sm:text-2xl leading-relaxed text-text-muted max-w-xl font-medium">
             Transform messy CSV and Excel files into verified, audit-ready datasets—with full provenance for every single row.
           </p>
 
-          <div className="flex flex-wrap items-center gap-4 pt-1">
-            <button
-              type="button"
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            <Button
+              variant="primary"
               onClick={() => onNavigate('upload')}
-              className="g-hover-ring inline-flex items-center gap-2.5 rounded-2xl bg-slate-950 hover:bg-slate-900 dark:bg-white dark:hover:bg-slate-100 px-7 py-4 text-base font-bold text-white dark:text-slate-950 shadow-lg shadow-slate-950/15 dark:shadow-black/30 transition-all duration-150 cursor-pointer whitespace-nowrap"
+              className="px-7 py-4 text-base rounded-2xl"
             >
               <span>Open workspace</span>
               <ArrowRight className="h-5 w-5 stroke-[2.5]" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="secondary"
               onClick={() => onNavigate('profile')}
-              className="g-hover-ring glass-subtle inline-flex items-center gap-2 rounded-2xl px-6 py-4 text-base font-bold text-slate-950 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800/80 transition-all duration-150 cursor-pointer whitespace-nowrap"
+              className="px-6 py-4 text-base rounded-2xl"
             >
               <span>View profile</span>
-            </button>
+            </Button>
           </div>
 
-          <div className="pt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm font-semibold text-slate-600 dark:text-slate-300">
+          <div className="pt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm font-semibold text-text-muted">
             <span>10 stages</span>
             <span aria-hidden="true">·</span>
             <span>SHA-256 verified</span>
@@ -115,103 +268,197 @@ export function HeroOverviewPage({
           </div>
         </div>
 
-        {/* Right Hero Data Chart Visual */}
-        <div className="g-hover-ring lg:col-span-6 glass-panel rounded-[2rem] p-6 sm:p-8 flex flex-col justify-between gap-6">
-          <div className="flex flex-wrap items-baseline justify-between gap-3">
-            <div>
-              <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-950 dark:text-white tracking-tight">
-                Data quality trajectory
-              </h2>
-              <p className="text-sm text-slate-600 dark:text-slate-300">
-                Verified records rise as unresolved anomalies drop.
-              </p>
-            </div>
-            <div className="flex items-center gap-4 text-xs font-bold">
-              <span className="text-[#1a73e8] dark:text-[#8ab4f8]">Verified %</span>
-              <span className="text-[#d93025] dark:text-[#f28b82]">Unresolved %</span>
-            </div>
-          </div>
+        {/* Right Live Before-and-After Panel (or Skeleton while loading) */}
+        <div className="lg:col-span-6">
+          {showSkeleton ? (
+            <LivePanelSkeleton />
+          ) : (
+            <div className="glass-panel rounded-3xl p-6 sm:p-8 h-full flex flex-col justify-between gap-6">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-text tracking-tight">
+                    Live before &amp; after
+                  </h2>
+                  <p className="text-sm text-text-muted">
+                    Real output from {totalRows} loaded row{totalRows === 1 ? '' : 's'}.
+                  </p>
+                </div>
+                <span className="font-mono text-xs font-bold tabular-nums text-text-muted">
+                  {beforeProfile.columnCount} cols
+                </span>
+              </div>
 
-          <div className="h-[290px] sm:h-[330px] w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart
-                data={QUALITY_CURVE_DATA}
-                margin={{ top: 10, right: 12, left: -16, bottom: 4 }}
-              >
-                <defs>
-                  <linearGradient id="heroPrismCleanGrad" x1="0" y1="0" x2="1" y2="0">
-                    <stop offset="0%" stopColor="#4285F4" stopOpacity={0.42} />
-                    <stop offset="100%" stopColor="#34A853" stopOpacity={0.42} />
-                  </linearGradient>
-                  <linearGradient id="heroPrismIssuesGrad" x1="0" y1="0" x2="1" y2="0">
-                    <stop offset="0%" stopColor="#EA4335" stopOpacity={0.34} />
-                    <stop offset="100%" stopColor="#FBBC05" stopOpacity={0.28} />
-                  </linearGradient>
-                  <linearGradient id="heroCleanStroke" x1="0" y1="0" x2="1" y2="0">
-                    <stop offset="0%" stopColor="#4285F4" />
-                    <stop offset="100%" stopColor="#34A853" />
-                  </linearGradient>
-                  <linearGradient id="heroIssueStroke" x1="0" y1="0" x2="1" y2="0">
-                    <stop offset="0%" stopColor="#EA4335" />
-                    <stop offset="100%" stopColor="#FBBC05" />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid stroke={gridColor} vertical={false} />
-                <XAxis dataKey="stage" tick={{ fill: axisColor, fontSize: 12, fontWeight: 600 }} />
-                <YAxis domain={[0, 100]} unit="%" tick={{ fill: axisColor, fontSize: 12 }} />
-                <Tooltip
-                  formatter={(value, name) => [
-                    `${value}%`,
-                    name === 'clean' ? 'Verified quality' : 'Unresolved issues',
-                  ]}
-                  contentStyle={{
-                    backgroundColor: tooltipBg,
-                    border: `1px solid ${tooltipBorder}`,
-                    borderRadius: '14px',
-                    color: isDark ? '#f5f8ff' : '#0f172a',
-                    fontSize: '13px',
-                    fontWeight: 600,
-                  }}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="issues"
-                  stroke="url(#heroIssueStroke)"
-                  strokeWidth={3}
-                  fill="url(#heroPrismIssuesGrad)"
-                />
-                <Area
-                  type="monotone"
-                  dataKey="clean"
-                  stroke="url(#heroCleanStroke)"
-                  strokeWidth={3.5}
-                  fill="url(#heroPrismCleanGrad)"
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
+              {/* 1. Three live cell examples becoming clean or quarantined */}
+              <div className="space-y-2.5" aria-label="Sample cell transformations">
+                <p className="text-xs font-bold text-text-muted">
+                  Sample values ({examples.length})
+                </p>
+                {examples.length === 0 ? (
+                  <p className="text-sm text-text-muted rounded-2xl bg-surface border border-border p-4">
+                    No row values available yet. Upload a CSV or Excel file to preview transformations.
+                  </p>
+                ) : (
+                  <ul className="space-y-2">
+                    {examples.map((ex) => {
+                      const isClean = ex.outcome === 'cleaned';
+                      return (
+                        <li
+                          key={ex.id}
+                          className="rounded-2xl bg-surface border border-border px-4 py-3 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <p className="text-[11px] font-mono font-semibold text-text-muted">
+                              {ex.sourceRow ? `Row #${ex.sourceRow} · ` : ''}
+                              {ex.column}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2 font-mono text-xs sm:text-sm">
+                              <span className="text-text-muted line-through decoration-danger/60">
+                                {ex.before}
+                              </span>
+                              <ArrowRight
+                                className="h-3.5 w-3.5 text-text-muted shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span
+                                className={`font-bold ${
+                                  isClean ? 'text-success' : 'text-attention'
+                                }`}
+                              >
+                                {ex.after}
+                              </span>
+                            </div>
+                          </div>
+                          <span
+                            className={`inline-flex items-center gap-1 text-xs font-bold shrink-0 whitespace-nowrap ${
+                              isClean ? 'text-success' : 'text-attention'
+                            }`}
+                          >
+                            {isClean ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            ) : (
+                              <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            )}
+                            <span>{ex.note}</span>
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
 
-          {/* Minimal Live Snapshot Footer inside Hero Visual */}
-          <div className="grid grid-cols-3 gap-4 pt-4 border-t border-slate-900/12 dark:border-white/14 tabular-nums">
-            <div>
-              <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">Raw completeness</p>
-              <p className="font-display text-2xl sm:text-3xl font-extrabold text-slate-950 dark:text-white">
-                {beforePct.toFixed(0)}%
-              </p>
+              {/* 2. Completeness before and after */}
+              <div className="space-y-3 pt-4 border-t border-border">
+                <div className="flex items-baseline justify-between gap-2">
+                  <p className="text-xs font-bold text-text-muted">
+                    Completeness (before vs. after)
+                  </p>
+                  {deltaPct !== 0 && (
+                    <span
+                      className={`font-mono text-xs font-bold tabular-nums ${
+                        deltaPct > 0 ? 'text-success' : 'text-danger'
+                      }`}
+                    >
+                      {deltaPct > 0 ? '+' : ''}
+                      {deltaPct.toFixed(1)}%
+                    </span>
+                  )}
+                </div>
+
+                <div className="space-y-2 tabular-nums">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs font-semibold">
+                      <span className="text-text-muted">Before (raw)</span>
+                      <span className="font-mono text-text">{beforePct.toFixed(1)}%</span>
+                    </div>
+                    <div
+                      role="progressbar"
+                      aria-label="Raw completeness before cleaning"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={Math.round(beforePct)}
+                      className="h-2 w-full rounded-full bg-surface border border-border overflow-hidden"
+                    >
+                      <div
+                        className="h-full bg-text-muted/60 transition-[width] duration-300"
+                        style={{ width: `${Math.max(0, Math.min(100, beforePct))}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs font-semibold">
+                      <span className="text-text-muted">After (cleaned output)</span>
+                      <span className="font-mono text-success">{afterPct.toFixed(1)}%</span>
+                    </div>
+                    <div
+                      role="progressbar"
+                      aria-label="Cleaned output completeness"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={Math.round(afterPct)}
+                      className="h-2 w-full rounded-full bg-surface border border-border overflow-hidden"
+                    >
+                      <div
+                        className="h-full bg-success transition-[width] duration-300"
+                        style={{ width: `${Math.max(0, Math.min(100, afterPct))}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 3. Cleaned / Quarantined / Excluded stacked bar */}
+              <div className="space-y-2.5 pt-4 border-t border-border">
+                <div className="flex items-baseline justify-between gap-2">
+                  <p className="text-xs font-bold text-text-muted">Row outcomes</p>
+                  <span className="font-mono text-xs font-semibold text-text-muted tabular-nums">
+                    {totalRows} total
+                  </span>
+                </div>
+
+                <div
+                  role="img"
+                  aria-label={`Row split: ${cleanCount} cleaned (${cleanPct.toFixed(0)}%), ${quarantinedCount} quarantined (${quarantinedPct.toFixed(0)}%), ${excludedCount} excluded (${excludedPct.toFixed(0)}%)`}
+                  className="flex h-3.5 w-full rounded-full overflow-hidden bg-surface border border-border"
+                >
+                  {cleanCount > 0 && (
+                    <div
+                      className="h-full bg-success transition-[width] duration-300"
+                      style={{ width: `${cleanPct}%` }}
+                    />
+                  )}
+                  {quarantinedCount > 0 && (
+                    <div
+                      className="h-full bg-attention transition-[width] duration-300"
+                      style={{ width: `${quarantinedPct}%` }}
+                    />
+                  )}
+                  {excludedCount > 0 && (
+                    <div
+                      className="h-full bg-text-muted/50 transition-[width] duration-300"
+                      style={{ width: `${excludedPct}%` }}
+                    />
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs font-semibold tabular-nums">
+                  <span className="inline-flex items-center gap-1.5 text-text">
+                    <span className="h-2.5 w-2.5 rounded-full bg-success shrink-0" aria-hidden="true" />
+                    Cleaned <strong className="font-mono">{cleanCount}</strong>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-text">
+                    <span className="h-2.5 w-2.5 rounded-full bg-attention shrink-0" aria-hidden="true" />
+                    Quarantined <strong className="font-mono">{quarantinedCount}</strong>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-text-muted">
+                    <span className="h-2.5 w-2.5 rounded-full bg-text-muted/50 shrink-0" aria-hidden="true" />
+                    Excluded <strong className="font-mono">{excludedCount}</strong>
+                  </span>
+                </div>
+              </div>
             </div>
-            <div>
-              <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">Cleaned output</p>
-              <p className="font-display text-2xl sm:text-3xl font-extrabold text-[#188038] dark:text-[#81c995]">
-                {afterPct.toFixed(0)}%
-              </p>
-            </div>
-            <div>
-              <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">Loaded rows</p>
-              <p className="font-display text-2xl sm:text-3xl font-extrabold text-[#1a73e8] dark:text-[#8ab4f8]">
-                {totalRows || 5}
-              </p>
-            </div>
-          </div>
+          )}
         </div>
       </section>
 
@@ -220,15 +467,15 @@ export function HeroOverviewPage({
         {PRODUCT_PILLARS.map((pillar) => (
           <div
             key={pillar.title}
-            className="g-hover-ring glass-panel rounded-3xl p-7 sm:p-8 space-y-2.5 transition-transform duration-150 hover:-translate-y-0.5"
+            className="glass-panel rounded-3xl p-7 sm:p-8 space-y-2.5"
           >
             <p className={`font-mono text-sm font-bold ${pillar.colorClass}`}>
               {pillar.index}
             </p>
-            <h3 className="font-display text-2xl font-extrabold text-slate-950 dark:text-white tracking-tight">
+            <h3 className="font-display text-2xl font-extrabold text-text tracking-tight">
               {pillar.title}
             </h3>
-            <p className="text-base leading-relaxed text-slate-600 dark:text-slate-300">
+            <p className="text-base leading-relaxed text-text-muted">
               {pillar.detail}
             </p>
           </div>

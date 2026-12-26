@@ -727,16 +727,21 @@ export default function App() {
       <main className="relative z-10 flex-1 mx-auto w-full max-w-[1380px] px-4 sm:px-6 py-6 sm:py-8 space-y-6">
         {activeTab !== 'home' && (
           <div className="no-print">
-            <PipelineStepper stages={stages} onSelectTab={setActiveTab} />
+            <PipelineStepper
+              stages={stages}
+              activeTab={activeTab}
+              onSelectTab={setActiveTab}
+            />
           </div>
         )}
 
         {activeTab === 'home' && (
           <HeroOverviewPage
-            isDark={isDark}
             beforeProfile={beforeProfile}
             afterProfile={afterProfile}
             rowSplitCounts={rowSplitCounts}
+            processedRows={processedRows}
+            isLoading={isProcessing || !beforeProfile || !afterProfile}
             onNavigate={setActiveTab}
           />
         )}
