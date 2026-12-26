@@ -656,61 +656,7 @@ export default function App() {
 
   return (
     <div className="ambient-canvas isolate min-h-screen flex flex-col">
-      {activeTab === 'home' && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none fixed inset-0 z-0 overflow-hidden no-print"
-        >
-          {/* Large continuous slowly revolving 4-color conic aura behind the hero */}
-          <div
-            className="prism-conic-aura absolute top-[45%] left-[52%] h-[135vmax] w-[135vmax] rounded-full blur-[110px] opacity-65 dark:opacity-55"
-          />
-
-          {/* Subtle drifting glass grid */}
-          <div
-            className="hero-grid-pattern absolute -inset-12 opacity-65 dark:opacity-50"
-            style={{
-              maskImage: 'radial-gradient(ellipse 82% 76% at 50% 42%, black 18%, transparent 82%)',
-              WebkitMaskImage: 'radial-gradient(ellipse 82% 76% at 50% 42%, black 18%, transparent 82%)',
-            }}
-          />
-
-          {/* Four flowing Google-inspired color ribbons */}
-          <div
-            className="prism-orb-blue absolute -top-24 -left-24 h-[480px] w-[480px] rounded-full blur-[86px]"
-            style={{
-              background: isDark
-                ? 'radial-gradient(circle, rgba(66, 133, 244, 0.58), transparent 68%)'
-                : 'radial-gradient(circle, rgba(66, 133, 244, 0.48), transparent 68%)',
-            }}
-          />
-          <div
-            className="prism-orb-red absolute -top-10 -right-28 h-[460px] w-[460px] rounded-full blur-[88px]"
-            style={{
-              background: isDark
-                ? 'radial-gradient(circle, rgba(234, 67, 53, 0.46), transparent 68%)'
-                : 'radial-gradient(circle, rgba(234, 67, 53, 0.36), transparent 68%)',
-            }}
-          />
-          <div
-            className="prism-orb-yellow absolute bottom-[-110px] left-[10%] h-[460px] w-[460px] rounded-full blur-[90px]"
-            style={{
-              background: isDark
-                ? 'radial-gradient(circle, rgba(251, 188, 5, 0.34), transparent 68%)'
-                : 'radial-gradient(circle, rgba(251, 188, 5, 0.40), transparent 68%)',
-            }}
-          />
-          <div
-            className="prism-orb-green absolute -bottom-24 right-[8%] h-[490px] w-[490px] rounded-full blur-[88px]"
-            style={{
-              background: isDark
-                ? 'radial-gradient(circle, rgba(52, 168, 83, 0.46), transparent 68%)'
-                : 'radial-gradient(circle, rgba(52, 168, 83, 0.38), transparent 68%)',
-            }}
-          />
-        </div>
-      )}
-      {/* Sticky Single-Row Frosted Glass Top Bar */}
+      {/* Sticky Single-Row Top Bar */}
       <header className="sticky top-0 z-40 px-4 sm:px-6 pt-3 sm:pt-4 no-print">
         <div className="glass-nav mx-auto max-w-[1380px] rounded-2xl px-4 sm:px-6 py-3 flex items-center justify-between gap-4 sm:gap-8">
           {/* Zone 1: Brand Wordmark (single element) */}
@@ -734,10 +680,10 @@ export default function App() {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`g-hover-ring g-hover-ring-sm rounded-xl px-4 py-2 text-sm font-bold transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                  className={`rounded-xl px-4 py-2 text-sm font-bold transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
                     active
                       ? 'bg-primary text-on-primary shadow-sm'
-                      : 'text-text-muted hover:text-text hover:bg-surface-raised'
+                      : 'text-text-muted hover:text-text hover:bg-surface'
                   }`}
                 >
                   {tab.label}
@@ -763,7 +709,7 @@ export default function App() {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`g-hover-ring g-hover-ring-sm rounded-lg px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   active
                     ? 'bg-primary text-on-primary'
                     : 'text-text-muted hover:text-text'
