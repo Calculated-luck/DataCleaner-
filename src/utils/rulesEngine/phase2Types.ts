@@ -296,7 +296,12 @@ export type RuleEngineAuditEventType =
   | 'rule_quarantine'
   | 'rule_skip'
   | 'run_rollback'
-  | 'rule_execution_summary';
+  | 'rule_execution_summary'
+  | 'template_instantiated'
+  | 'custom_rule_created'
+  | 'history_undo_compensated'
+  | 'recommendations_generated'
+  | 'recommendations_applied';
 
 export interface RuleEngineAuditEvent {
   auditId: string;

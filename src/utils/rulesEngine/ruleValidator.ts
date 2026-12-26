@@ -15,6 +15,8 @@ import type {
   ValidationFinding,
 } from './phase2Types';
 import type { ConflictItem, RuleConfig, RuleDependency } from './types';
+import type { CustomRuleDefinition } from './phase4Types';
+import { validateCustomRuleDefinitionPayload } from './safeExpressionEngine';
 
 function extractDepIds(dependsOn?: Array<string | RuleDependency>): string[] {
   if (!Array.isArray(dependsOn)) return [];
@@ -215,6 +217,22 @@ export function validateRuleConfig(
           suggestedFix: 'Remove blank strings from params.keyFields.',
         });
       }
+    }
+  }
+
+  if (params.customRule !== undefined) {
+    const customCheck = validateCustomRuleDefinitionPayload(
+      params.customRule as CustomRuleDefinition
+    );
+    for (const err of customCheck.errors) {
+      findings.push({
+        severity: 'error',
+        code: err.code,
+        fieldPath: err.field,
+        ruleId,
+        message: err.message,
+        suggestedFix: 'Fix the custom rule expression or transform to satisfy sandbox safety rules.',
+      });
     }
   }
 

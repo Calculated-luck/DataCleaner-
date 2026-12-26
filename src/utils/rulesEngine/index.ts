@@ -11,7 +11,14 @@ export * from './ruleToggleService';
 export * from './idempotencyLedger';
 export * from './safeRuleExecutor';
 export * from './executors';
+export * from './phase4Types';
+export * from './safeExpressionEngine';
+export * from './ruleTemplateService';
+export * from './ruleHistoryService';
+export * from './datasetProfilerForRecommendations';
+export * from './ruleRecommendationEngine';
 
+import { profileDatasetForRecommendations } from './datasetProfilerForRecommendations';
 import {
   dispatchRuleExecutor,
   getExecutorForRule,
@@ -22,6 +29,24 @@ import {
   createIdempotencyLedger,
   deriveRulesExecutionIdempotencyKey,
 } from './idempotencyLedger';
+import {
+  createRuleHistoryService,
+  type RuleHistoryService,
+} from './ruleHistoryService';
+import {
+  applyApprovedRecommendations,
+  createApprovalPlan,
+  recommendRulesForDataset,
+} from './ruleRecommendationEngine';
+import {
+  createRuleTemplateService,
+  type RuleTemplateService,
+} from './ruleTemplateService';
+import {
+  analyzeExpressionSafety,
+  compileSafeExpression,
+  evaluateSafeExpression,
+} from './safeExpressionEngine';
 import type {
   IdempotencyLedgerService,
   RuleAuditLogger,
@@ -108,6 +133,19 @@ export interface RulesEngineFacade {
   previewRules: typeof previewRules;
   executeRulesSafely: typeof executeRulesSafely;
   deriveIdempotencyKey: typeof deriveRulesExecutionIdempotencyKey;
+  templateService: RuleTemplateService;
+  historyService: RuleHistoryService;
+  expressions: {
+    compileSafeExpression: typeof compileSafeExpression;
+    analyzeExpressionSafety: typeof analyzeExpressionSafety;
+    evaluateSafeExpression: typeof evaluateSafeExpression;
+  };
+  recommendations: {
+    profileDatasetForRecommendations: typeof profileDatasetForRecommendations;
+    recommendRulesForDataset: typeof recommendRulesForDataset;
+    createApprovalPlan: typeof createApprovalPlan;
+    applyApprovedRecommendations: typeof applyApprovedRecommendations;
+  };
 }
 
 export interface RulesEngineFacadeOptions extends RulesEnginePersistenceOptions {
@@ -127,10 +165,14 @@ export interface RulesEngineFacadeOptions extends RulesEnginePersistenceOptions 
 export function createRulesEngineFacade(
   options: RulesEngineFacadeOptions = {}
 ): RulesEngineFacade {
+  const baseDbName = options.dbName;
+  const scopedDb = (suffix: string) => (baseDbName ? `${baseDbName}::${suffix}` : undefined);
+
   const configService = createRuleConfigService(options);
   const auditLogger = createRuleAuditLogger({
     ...options.auditOptions,
     indexedDB: options.indexedDB,
+    dbName: scopedDb('audit'),
     eventLog: options.logger ? options.logger : undefined,
     nowIso: options.nowIso,
   });
@@ -139,10 +181,25 @@ export function createRulesEngineFacade(
     configService,
     auditLogger,
     indexedDB: options.indexedDB,
+    dbName: baseDbName,
     logger: options.logger,
     nowIso: options.nowIso,
   });
-  const idempotencyLedger = createIdempotencyLedger(options);
+  const idempotencyLedger = createIdempotencyLedger({
+    ...options,
+    dbName: scopedDb('ledger'),
+  });
+  const templateService = createRuleTemplateService({
+    ...options,
+    dbName: scopedDb('templates'),
+    configService,
+    auditLogger,
+  });
+  const historyService = createRuleHistoryService({
+    ...options,
+    dbName: scopedDb('history'),
+    auditLogger,
+  });
 
   return {
     registry: {
@@ -186,5 +243,18 @@ export function createRulesEngineFacade(
     previewRules,
     executeRulesSafely,
     deriveIdempotencyKey: deriveRulesExecutionIdempotencyKey,
+    templateService,
+    historyService,
+    expressions: {
+      compileSafeExpression,
+      analyzeExpressionSafety,
+      evaluateSafeExpression,
+    },
+    recommendations: {
+      profileDatasetForRecommendations,
+      recommendRulesForDataset,
+      createApprovalPlan,
+      applyApprovedRecommendations,
+    },
   };
 }

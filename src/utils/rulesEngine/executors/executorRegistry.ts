@@ -10,6 +10,7 @@ import {
   type OutlierAndConstraintParams,
 } from './outlierAndConstraintExecutor';
 import { textCleaningExecutor, type TextCleaningParams } from './textCleaningExecutor';
+import { customRuleExecutor } from '../ruleTemplateService';
 import {
   createEmptyMetricsBucket,
   type ExecutorContext,
@@ -173,6 +174,9 @@ export function listRegisteredExecutors(): readonly ExecutorRegistrationMetadata
 }
 
 export function getExecutorForRule(rule: RuleConfig): RuleExecutor<Record<string, unknown>> {
+  if (rule.params && rule.params.customRule !== undefined) {
+    return customRuleExecutor;
+  }
   const executor = EXECUTOR_BY_CATEGORY[rule.category];
   if (!executor) {
     throw new Error(`No executor registered for rule category "${String(rule.category)}".`);

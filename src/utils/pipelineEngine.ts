@@ -18,27 +18,48 @@ import type {
 } from '../types/pipeline';
 import { computeSha256FromText } from './hash';
 import {
+  applyApprovedRecommendations,
   buildExecutionPlan,
+  createApprovalPlan,
+  createRuleHistoryService,
+  createRuleTemplateService,
   executeRulesSafely,
   listCategories,
   previewRules,
+  recommendRulesForDataset,
   validateRuleSet,
+  type ApprovalGateToken,
+  type CreateCustomRuleRequest,
+  type CustomRuleValidationOutcome,
+  type HistoryIntegrityReport,
   type PreviewOptions,
   type PreviewResult,
+  type RecommendationBatchApplyResult,
+  type RecommendationContext,
+  type RecommendationResult,
   type RuleAuditLogger,
   type RuleCategoryDefinition,
   type RuleConfig,
+  type RuleConfigService,
   type RuleEngineAuditEvent,
   type RuleEngineAuditFilter,
   type RuleExecutionPlan,
+  type RuleHistoryEntry,
+  type RuleHistoryService,
   type RuleScope,
   type RuleSetValidationResult,
+  type RuleTemplate,
+  type RuleTemplateService,
   type RuleToggleRequest,
   type RuleToggleResult,
   type RuleToggleService,
   type SafeExecutionContext,
   type SafeExecutionResult,
   type SchemaValidationContext,
+  type TemplateInstantiationRequest,
+  type TemplateInstantiationResult,
+  type UndoRuleRunRequest,
+  type UndoRuleRunResult,
 } from './rulesEngine';
 
 const NULL_TOKENS = new Set(['null', 'n/a', 'na', 'none', 'nil', 'nan', '??', '?', '--', 'missing', 'undefined']);
@@ -2189,6 +2210,7 @@ export function cleaningRulesToRuleConfigs(
 
     if (
       col.expectedType !== 'string' &&
+      col.expectedType !== 'email' &&
       (col.expectedType !== 'date' || rules.parseUnambiguousDates)
     ) {
       configs.push({
@@ -2394,5 +2416,127 @@ export async function queryPipelineAuditEvents(
 ): Promise<RuleEngineAuditEvent[]> {
   return auditLogger.listAuditEvents(filter);
 }
+
+/**
+ * Lists built-in and tenant rule templates compatible with optional schema/category filters.
+ */
+export async function listPipelineRuleTemplates(
+  templateService: RuleTemplateService = createRuleTemplateService({ indexedDB: null }),
+  filter?: Parameters<RuleTemplateService['listTemplates']>[0]
+): Promise<RuleTemplate[]> {
+  return templateService.listTemplates(filter);
+}
+
+/**
+ * Instantiates a versioned rule template against CleanData schema rules with pre-save validation.
+ */
+export async function instantiatePipelineTemplate(
+  templateService: RuleTemplateService,
+  request: TemplateInstantiationRequest,
+  schema?: readonly ColumnSchemaRule[]
+): Promise<TemplateInstantiationResult> {
+  return templateService.instantiateTemplate({
+    ...request,
+    schemaContext:
+      request.schemaContext ??
+      (schema
+        ? schemaRulesToValidationContext(schema, request.scope.schemaVersion ?? 'v1.0.0')
+        : undefined),
+  });
+}
+
+/**
+ * Creates a sandboxed custom rule (declarative expression, bounded transform, or lookup)
+ * validated strictly through `validateRuleConfig`.
+ */
+export async function createPipelineCustomRule(
+  templateService: RuleTemplateService,
+  request: CreateCustomRuleRequest,
+  schema?: readonly ColumnSchemaRule[]
+): Promise<CustomRuleValidationOutcome> {
+  return templateService.createCustomRule({
+    ...request,
+    schemaContext:
+      request.schemaContext ??
+      (schema
+        ? schemaRulesToValidationContext(schema, request.scope.schemaVersion ?? 'v1.0.0')
+        : undefined),
+  });
+}
+
+/**
+ * Profiles a preserved dataset read-only and generates PII-safe, ranked rule recommendations
+ * (via opted-in AI provider or deterministic heuristic fallback) with explicit approval gating.
+ */
+export async function recommendPipelineRulesForDataset(
+  dataset: PreservedDataset,
+  schema: readonly ColumnSchemaRule[],
+  context: RecommendationContext = {}
+): Promise<RecommendationResult> {
+  return recommendRulesForDataset(dataset, {
+    ...context,
+    schemaContext:
+      context.schemaContext ??
+      schemaRulesToValidationContext(schema, context.scope?.schemaVersion ?? 'v1.0.0'),
+  });
+}
+
+/**
+ * Explicitly approves and applies selected rule recommendations into a RuleConfigService.
+ */
+export async function approveAndApplyPipelineRecommendations(params: {
+  recommendationResult: RecommendationResult;
+  approvedIds: readonly string[];
+  actor: string;
+  reason?: string;
+  configService: RuleConfigService;
+  schema?: readonly ColumnSchemaRule[];
+  auditLogger?: RuleAuditLogger;
+  historyService?: RuleHistoryService;
+}): Promise<{ token: ApprovalGateToken; result: RecommendationBatchApplyResult }> {
+  const token = await createApprovalPlan(
+    params.recommendationResult,
+    params.approvedIds,
+    params.actor,
+    params.reason
+  );
+  const result = await applyApprovedRecommendations({
+    recommendationResult: params.recommendationResult,
+    approvalToken: token,
+    explicitConfirm: true,
+    configService: params.configService,
+    schemaContext: params.schema
+      ? schemaRulesToValidationContext(params.schema)
+      : undefined,
+    auditLogger: params.auditLogger,
+    historyService: params.historyService,
+  });
+  return { token, result };
+}
+
+/**
+ * Queries append-only rule history or verifies hash-chain integrity via RuleHistoryService.
+ */
+export async function queryPipelineRuleHistory(
+  historyService: RuleHistoryService,
+  scope?: RuleScope
+): Promise<{ entries: readonly RuleHistoryEntry[]; integrity: HistoryIntegrityReport }> {
+  const [entries, integrity] = await Promise.all([
+    historyService.listHistory({ scope }),
+    historyService.verifyHistoryIntegrity(scope),
+  ]);
+  return { entries, integrity };
+}
+
+/**
+ * Appends a compensating undo snapshot for a prior rule run without altering existing history.
+ */
+export async function undoPipelineRuleRun(
+  historyService: RuleHistoryService = createRuleHistoryService({ indexedDB: null }),
+  request: UndoRuleRunRequest
+): Promise<UndoRuleRunResult> {
+  return historyService.undoRuleRun(request);
+}
+
 
 
