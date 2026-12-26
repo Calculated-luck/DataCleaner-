@@ -43,6 +43,7 @@ import {
   saveRulePreset,
 } from './utils/pipelineEngine';
 import { preserveUploadedFile } from './utils/preserveUploadedFile';
+import { runStartupReconciliation } from './utils/reconcileStorage';
 
 const NAV_TABS: Array<{ id: WorkspaceTab; label: string }> = [
   { id: 'upload', label: 'Upload' },
@@ -160,6 +161,7 @@ export default function App() {
       setSchema(inferred);
       setRules(defaultRules);
       await executePipeline(ds, inferred, defaultRules, { saveSnapshot: false });
+      void runStartupReconciliation();
     };
     boot();
     return () => {
