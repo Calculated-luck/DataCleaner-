@@ -7,9 +7,21 @@ import type {
   ProcessedRow,
   RawRow,
 } from '../types/pipeline';
+import { neutralizeFormulaInjection } from './cleaningRules';
+import {
+  buildFileValidationResult,
+  decodeCsvBytes,
+  formatBytes,
+  sanitizeFileName,
+  validateFileExtension,
+  validateFileName,
+  validateFileSignature,
+  validateFileSize,
+  validateUploadedFile,
+} from './fileValidation';
 import { computeSha256FromBuffer, computeSha256FromText } from './hash';
 
-const ALLOWED_EXTENSIONS = ['csv', 'xlsx', 'xls'];
+export { formatBytes };
 
 export interface ParsedWorkbookInfo {
   fileName: string;
@@ -81,78 +93,43 @@ function escapeCsvCell(value: string): string {
   return s;
 }
 
-function buildValidation(
-  fileName: string,
-  extension: string,
-  sizeBytes: number,
-  sheetNames: string[],
-  selectedSheet: string,
-  headers: string[],
-  rows: RawRow[],
-  rawCsvText: string
-): FileValidationResult {
-  const extValid = ALLOWED_EXTENSIONS.includes(extension.toLowerCase());
-  const sizeValid = sizeBytes > 0 && sizeBytes <= 25 * 1024 * 1024;
-  const headerValid = headers.length > 0;
-  const hasDataRows = rows.length > 0;
-  const hasHeaderDupes = new Set(headers).size === headers.length;
-  const encodingNote = rawCsvText.includes('\uFFFD')
-    ? 'Replacement characters detected — check UTF-8 encoding'
-    : 'UTF-8 clean';
-
-  const checks = [
-    {
-      name: 'File format',
-      passed: extValid,
-      detail: extValid ? `.${extension.toUpperCase()} supported` : `Unsupported extension .${extension}`,
-    },
-    {
-      name: 'File size',
-      passed: sizeValid,
-      detail: `${formatBytes(sizeBytes)} (limit 25 MB)`,
-    },
-    {
-      name: 'Header structure',
-      passed: headerValid && hasHeaderDupes,
-      detail: headerValid ? `${headers.length} columns detected` : 'No header row found',
-    },
-    {
-      name: 'Data rows',
-      passed: hasDataRows,
-      detail: hasDataRows ? `${rows.length} record${rows.length === 1 ? '' : 's'} ready` : 'Dataset contains no data rows',
-    },
-    {
-      name: 'Text encoding',
-      passed: !rawCsvText.includes('\uFFFD'),
-      detail: encodingNote,
-    },
-  ];
-
-  return {
-    valid: checks.slice(0, 4).every((c) => c.passed),
-    fileName,
-    fileExtension: extension.toLowerCase(),
-    fileSizeBytes: sizeBytes,
-    sheetName: selectedSheet,
-    availableSheets: sheetNames,
-    encodingNote,
-    checks,
-  };
-}
-
 export async function parseUploadedFile(file: File, requestedSheet?: string): Promise<ParsedWorkbookInfo> {
-  const parts = file.name.split('.');
-  const extension = parts.length > 1 ? parts[parts.length - 1].toLowerCase() : 'csv';
-  const buffer = await file.arrayBuffer();
-  const sha256 = await computeSha256FromBuffer(buffer);
+  const { outcome, buffer } = await validateUploadedFile(file);
 
-  // Use SheetJS with raw: false on Excel so dates keep readable representation where possible
-  const workbook = XLSX.read(buffer, {
-    type: 'array',
-    raw: true,
-    cellDates: false,
-    cellText: false,
-  });
+  if (!outcome.valid || !buffer) {
+    return {
+      fileName: outcome.sanitizedName,
+      extension: outcome.extension,
+      sizeBytes: file.size,
+      sha256: '',
+      sheetNames: [],
+      selectedSheet: '',
+      headers: [],
+      rows: [],
+      rawCsvText: '',
+      validation: {
+        valid: false,
+        fileName: outcome.sanitizedName,
+        fileExtension: outcome.extension,
+        fileSizeBytes: file.size,
+        sheetName: '',
+        availableSheets: [],
+        encodingNote: outcome.encodingNote,
+        checks: outcome.checks,
+      },
+    };
+  }
+
+  const sha256 = await computeSha256FromBuffer(buffer);
+  const workbook =
+    outcome.extension === 'csv'
+      ? XLSX.read(decodeCsvBytes(new Uint8Array(buffer)).text, { type: 'string', raw: true })
+      : XLSX.read(buffer, {
+          type: 'array',
+          raw: true,
+          cellDates: false,
+          cellText: false,
+        });
 
   const sheetNames = workbook.SheetNames.length > 0 ? workbook.SheetNames : ['Sheet1'];
   const selectedSheet =
@@ -170,20 +147,22 @@ export async function parseUploadedFile(file: File, requestedSheet?: string): Pr
   }
 
   const { headers, rows, rawCsvText } = matrixToDataset(matrix);
-  const validation = buildValidation(
-    file.name,
-    extension,
-    file.size,
+  const validation = buildFileValidationResult({
+    fileName: outcome.sanitizedName,
+    extension: outcome.extension,
+    sizeBytes: file.size,
     sheetNames,
     selectedSheet,
     headers,
-    rows,
-    rawCsvText
-  );
+    rowCount: rows.length,
+    rawCsvText,
+    baseChecks: outcome.checks,
+    encodingNote: outcome.encodingNote,
+  });
 
   return {
-    fileName: file.name,
-    extension,
+    fileName: outcome.sanitizedName,
+    extension: outcome.extension,
     sizeBytes: file.size,
     sha256,
     sheetNames,
@@ -204,7 +183,15 @@ export async function parseBufferSheet(
   sha256: string,
   sheetName: string
 ): Promise<ParsedWorkbookInfo> {
-  const workbook = XLSX.read(buffer, { type: 'array', raw: true, cellDates: false });
+  const nameRes = validateFileName(fileName);
+  const extRes = validateFileExtension(extension);
+  const sizeRes = validateFileSize(sizeBytes);
+  const sigRes = validateFileSignature(extension, new Uint8Array(buffer));
+
+  const workbook =
+    extension === 'csv'
+      ? XLSX.read(decodeCsvBytes(new Uint8Array(buffer)).text, { type: 'string', raw: true })
+      : XLSX.read(buffer, { type: 'array', raw: true, cellDates: false });
   const sheetNames = workbook.SheetNames;
   const selectedSheet = sheetNames.includes(sheetName) ? sheetName : sheetNames[0];
   const worksheet = workbook.Sheets[selectedSheet];
@@ -212,19 +199,21 @@ export async function parseBufferSheet(
     ? (XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '', raw: false, blankrows: false }) as unknown[][])
     : [];
   const { headers, rows, rawCsvText } = matrixToDataset(matrix);
-  const validation = buildValidation(
-    fileName,
+  const validation = buildFileValidationResult({
+    fileName: nameRes.sanitizedName || sanitizeFileName(fileName),
     extension,
     sizeBytes,
     sheetNames,
     selectedSheet,
     headers,
-    rows,
-    rawCsvText
-  );
+    rowCount: rows.length,
+    rawCsvText,
+    baseChecks: [nameRes.check, extRes.check, sizeRes.check, sigRes.check],
+    encodingNote: sigRes.encodingNote,
+  });
 
   return {
-    fileName,
+    fileName: nameRes.sanitizedName || sanitizeFileName(fileName),
     extension,
     sizeBytes,
     sha256,
@@ -243,6 +232,13 @@ export async function parseSampleCsv(
   fileName: string,
   sampleTitle: string
 ): Promise<PreservedDataset> {
+  const byteSize = new TextEncoder().encode(csvText).length;
+  const nameRes = validateFileName(fileName);
+  const extRes = validateFileExtension(nameRes.extension);
+  const sizeRes = validateFileSize(byteSize);
+  const bytes = new TextEncoder().encode(csvText);
+  const sigRes = validateFileSignature('csv', bytes);
+
   const workbook = XLSX.read(csvText, { type: 'string', raw: true });
   const sheetName = workbook.SheetNames[0] || 'Sheet1';
   const worksheet = workbook.Sheets[sheetName];
@@ -255,21 +251,23 @@ export async function parseSampleCsv(
 
   const { headers, rows, rawCsvText } = matrixToDataset(matrix);
   const sha256 = await computeSha256FromText(csvText);
-  const byteSize = new TextEncoder().encode(csvText).length;
-  const validation = buildValidation(
-    fileName,
-    'csv',
-    byteSize,
-    [sheetName],
-    sheetName,
+  const safeName = nameRes.sanitizedName || sanitizeFileName(fileName);
+  const validation = buildFileValidationResult({
+    fileName: safeName,
+    extension: nameRes.extension || 'csv',
+    sizeBytes: byteSize,
+    sheetNames: [sheetName],
+    selectedSheet: sheetName,
     headers,
-    rows,
-    rawCsvText
-  );
+    rowCount: rows.length,
+    rawCsvText,
+    baseChecks: [nameRes.check, extRes.check, sizeRes.check, sigRes.check],
+    encodingNote: sigRes.encodingNote,
+  });
 
   return {
     id: `ds-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    fileName,
+    fileName: safeName,
     fileExtension: 'csv',
     fileSizeBytes: byteSize,
     sheetName,
@@ -285,18 +283,12 @@ export async function parseSampleCsv(
   };
 }
 
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
 export function triggerDownload(content: string | Blob, fileName: string, mimeType = 'text/plain;charset=utf-8') {
   const blob = content instanceof Blob ? content : new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = fileName;
+  link.download = sanitizeFileName(fileName, 'export.csv');
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
@@ -305,16 +297,18 @@ export function triggerDownload(content: string | Blob, fileName: string, mimeTy
 
 export function exportRowsToCsv(headers: string[], records: Record<string, string>[]): string {
   const lines = [
-    headers.map(escapeCsvCell).join(','),
-    ...records.map((rec) => headers.map((h) => escapeCsvCell(rec[h] ?? '')).join(',')),
+    headers.map((h) => escapeCsvCell(neutralizeFormulaInjection(h))).join(','),
+    ...records.map((rec) =>
+      headers.map((h) => escapeCsvCell(neutralizeFormulaInjection(rec[h] ?? ''))).join(',')
+    ),
   ];
   return lines.join('\n');
 }
 
 export function exportRowsToXlsx(headers: string[], records: Record<string, string>[], sheetName: string, fileName: string) {
   const aoa: string[][] = [
-    headers,
-    ...records.map((r) => headers.map((h) => r[h] ?? '')),
+    headers.map((h) => neutralizeFormulaInjection(h)),
+    ...records.map((r) => headers.map((h) => neutralizeFormulaInjection(r[h] ?? ''))),
   ];
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet(aoa);

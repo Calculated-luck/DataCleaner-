@@ -191,7 +191,12 @@ export default function App() {
     try {
       const ds = await parseSampleCsv(csvText, fileName, 'Pasted CSV');
       if (!ds.validation.valid) {
-        setUploadError('Please paste valid CSV text with a header row and at least one data row.');
+        setUploadError(
+          ds.validation.checks
+            .filter((c) => !c.passed)
+            .map((c) => `${c.name}: ${c.detail}`)
+            .join(' · ')
+        );
         return;
       }
       const inferred = inferSchemaRules(ds.headers, ds.rows);
@@ -759,6 +764,7 @@ export default function App() {
             onProceedToProfile={() => setActiveTab('profile')}
             isProcessing={isProcessing}
             uploadError={uploadError}
+            onUploadError={setUploadError}
           />
         )}
 

@@ -24,11 +24,12 @@ const STAGE_TO_TAB: Record<number, WorkspaceTab> = {
 function getStatusMeta(status: PipelineStageInfo['status']) {
   if (status === 'complete') {
     return {
-      label: 'Done',
+      label: 'Complete',
       ariaLabel: 'Complete',
       Icon: CheckCircle2,
       textClass: 'text-success',
       nodeClass: 'bg-success text-on-primary border-success',
+      segmentClass: 'bg-success',
     };
   }
   if (status === 'attention') {
@@ -38,6 +39,7 @@ function getStatusMeta(status: PipelineStageInfo['status']) {
       Icon: AlertTriangle,
       textClass: 'text-attention',
       nodeClass: 'bg-attention text-on-primary border-attention',
+      segmentClass: 'bg-attention',
     };
   }
   return {
@@ -45,18 +47,25 @@ function getStatusMeta(status: PipelineStageInfo['status']) {
     ariaLabel: 'Pending',
     Icon: Circle,
     textClass: 'text-text-muted',
-    nodeClass: 'bg-surface text-text-muted border-border',
+    nodeClass: 'bg-surface-raised text-text-muted border-border',
+    segmentClass: 'bg-border',
   };
+}
+
+function getConnectorClass(left: PipelineStageInfo['status'], right: PipelineStageInfo['status']) {
+  if (left === 'complete' && right === 'complete') return 'bg-success';
+  if (left === 'attention' || right === 'attention') return 'bg-attention';
+  return 'bg-border';
 }
 
 export function PipelineStepper({ stages, activeTab, onSelectTab }: PipelineStepperProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  const completedCount = stages.filter((s) => s.status === 'complete').length;
   const totalCount = stages.length;
+  const completedCount = stages.filter((s) => s.status === 'complete').length;
+  const attentionCount = stages.filter((s) => s.status === 'attention').length;
   const progressPct = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
 
-  // Determine the current visible step label for mobile header
   const currentTabStages = stages.filter((s) => activeTab && STAGE_TO_TAB[s.stage] === activeTab);
   const currentStage =
     currentTabStages[0] ??
@@ -64,103 +73,125 @@ export function PipelineStepper({ stages, activeTab, onSelectTab }: PipelineStep
     stages.find((s) => s.status !== 'complete') ??
     stages[stages.length - 1];
 
+  const progressSummary =
+    attentionCount > 0
+      ? `${completedCount} of ${totalCount} complete, ${attentionCount} ${attentionCount === 1 ? 'needs' : 'need'} attention`
+      : `${completedCount} of ${totalCount} complete`;
+
   return (
     <nav
       aria-label="10-stage cleaning pipeline"
       className="glass-panel rounded-2xl px-4 py-4 sm:px-6"
     >
       {/* Desktop: Single connected horizontal progress line with 10 steps */}
-      <div className="hidden lg:block space-y-4">
+      <div className="hidden lg:block space-y-3">
         <div className="flex items-center justify-between gap-4">
-          <p className="text-xs font-bold text-text-muted">
-            Pipeline progress
+          <p className="text-xs font-bold text-text">
+            Cleaning pipeline
+            {currentTabStages.length > 0 && (
+              <span className="ml-2 font-medium text-text-muted">
+                · Viewing {currentTabStages.length === 1
+                  ? `Stage ${currentTabStages[0].stage}`
+                  : `Stages ${currentTabStages[0].stage}–${currentTabStages[currentTabStages.length - 1].stage}`}
+              </span>
+            )}
           </p>
           <p className="text-xs font-mono font-semibold tabular-nums text-text-muted">
-            {completedCount} / {totalCount} complete ({progressPct}%)
+            {progressSummary} ({progressPct}%)
           </p>
         </div>
 
-        <div className="relative">
-          {/* Background track + completed fill running through step circles */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute top-[18px] left-[5%] right-[5%] h-[2px] bg-border"
-          >
-            <div
-              className="h-full bg-success transition-[width] duration-300"
-              style={{
-                width: `${
-                  totalCount > 1
-                    ? Math.max(0, Math.min(100, ((completedCount - 1) / (totalCount - 1)) * 100))
-                    : progressPct
-                }%`,
-              }}
-            />
-          </div>
+        <ol className="grid grid-cols-10">
+          {stages.map((st, idx) => {
+            const targetTab = STAGE_TO_TAB[st.stage] || 'upload';
+            const isCurrent = Boolean(activeTab && targetTab === activeTab);
+            const meta = getStatusMeta(st.status);
+            const StatusIcon = meta.Icon;
+            const prevStage = idx > 0 ? stages[idx - 1] : undefined;
+            const nextStage = idx < totalCount - 1 ? stages[idx + 1] : undefined;
 
-          <ol className="relative grid grid-cols-10 gap-1">
-            {stages.map((st) => {
-              const targetTab = STAGE_TO_TAB[st.stage] || 'upload';
-              const isCurrent = Boolean(activeTab && targetTab === activeTab);
-              const meta = getStatusMeta(st.status);
-              const StatusIcon = meta.Icon;
-              const ariaLabel = `Stage ${st.stage}: ${st.title} — ${meta.ariaLabel}${isCurrent ? ' (current view)' : ''}`;
+            const ariaLabel = `Stage ${st.stage} of ${totalCount}: ${st.title} — ${meta.ariaLabel}${isCurrent ? ', current tab' : ''}`;
 
-              return (
-                <li key={st.stage} className="min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => onSelectTab(targetTab)}
-                    aria-label={ariaLabel}
-                    aria-current={isCurrent ? 'step' : undefined}
-                    title={`${st.stage}. ${st.title} — ${st.description}`}
-                    className={`group w-full flex flex-col items-center text-center gap-1.5 rounded-xl px-1 py-1.5 transition-colors cursor-pointer ${
+            return (
+              <li key={st.stage} className="relative min-w-0">
+                {prevStage && (
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute left-0 right-1/2 top-[24px] h-[2px] ${getConnectorClass(prevStage.status, st.status)}`}
+                  />
+                )}
+                {nextStage && (
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute left-1/2 right-0 top-[24px] h-[2px] ${getConnectorClass(st.status, nextStage.status)}`}
+                  />
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => onSelectTab(targetTab)}
+                  aria-label={ariaLabel}
+                  aria-current={isCurrent ? 'step' : undefined}
+                  title={`${st.stage}. ${st.title} — ${st.description}`}
+                  className={`group relative z-10 w-full flex flex-col items-center text-center gap-1.5 rounded-xl px-1 py-2 transition-colors cursor-pointer ${
+                    isCurrent
+                      ? 'bg-primary/5 border border-primary/50'
+                      : 'border border-transparent hover:bg-surface/60'
+                  }`}
+                >
+                  {/* Node circle centered vertically: 8px py-2 + 1px border + 16px half-height = 25px (2px line at top-24px) */}
+                  <span
+                    className={`relative z-10 flex h-8 w-8 items-center justify-center rounded-full border-2 text-xs font-mono font-bold tabular-nums transition-colors ${
+                      isCurrent && st.status === 'pending'
+                        ? 'bg-primary text-on-primary border-primary'
+                        : meta.nodeClass
+                    } ${isCurrent ? 'ring-2 ring-primary/30 ring-offset-2 ring-offset-surface' : ''}`}
+                  >
+                    {st.stage}
+                  </span>
+
+                  {/* Step label */}
+                  <span
+                    className={`w-full truncate px-1 text-xs leading-tight ${
                       isCurrent
-                        ? 'bg-surface ring-1 ring-primary/50'
-                        : 'hover:bg-surface'
+                        ? 'font-bold text-text'
+                        : 'font-semibold text-text-muted group-hover:text-text'
                     }`}
                   >
-                    <span
-                      className={`relative z-10 flex h-8 w-8 items-center justify-center rounded-full border-2 text-xs font-mono font-bold tabular-nums transition-colors ${
-                        isCurrent && st.status === 'pending'
-                          ? 'bg-primary text-on-primary border-primary'
-                          : meta.nodeClass
-                      }`}
-                    >
-                      {st.stage}
-                    </span>
+                    {st.shortTitle}
+                  </span>
 
-                    <span
-                      className={`w-full truncate text-xs leading-tight ${
-                        isCurrent ? 'font-bold text-text' : 'font-semibold text-text-muted group-hover:text-text'
-                      }`}
-                    >
-                      {st.shortTitle}
-                    </span>
+                  {/* Status icon + text */}
+                  <span
+                    className={`inline-flex items-center gap-1 text-[11px] font-semibold leading-none whitespace-nowrap ${meta.textClass}`}
+                  >
+                    <StatusIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{meta.label}</span>
+                  </span>
 
+                  {/* Current-tab indicator bar */}
+                  {isCurrent && (
                     <span
-                      className={`inline-flex items-center gap-1 text-[11px] font-semibold leading-none whitespace-nowrap ${meta.textClass}`}
-                    >
-                      <StatusIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
-                      <span>{meta.label}</span>
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ol>
-        </div>
+                      aria-hidden="true"
+                      className="mt-0.5 h-0.5 w-6 rounded-full bg-primary"
+                    />
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ol>
       </div>
 
-      {/* Mobile & Tablet: Compact progress bar with current step name + expandable list */}
+      {/* Mobile & Tablet: Progress bar with current step name + expandable list */}
       <div className="lg:hidden space-y-3">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="text-xs font-semibold text-text-muted tabular-nums">
-              Step {currentStage?.stage ?? 1} of {totalCount} · {completedCount} complete
+              Step {currentStage?.stage ?? 1} of {totalCount} · {progressSummary}
             </p>
             <p className="font-display text-base font-bold text-text truncate">
-              {currentStage?.title ?? 'Pipeline'}
+              {currentStage?.title ?? 'Cleaning pipeline'}
             </p>
           </div>
           <button
@@ -168,8 +199,8 @@ export function PipelineStepper({ stages, activeTab, onSelectTab }: PipelineStep
             onClick={() => setMobileOpen((prev) => !prev)}
             aria-expanded={mobileOpen}
             aria-controls="mobile-pipeline-steps"
-            aria-label={mobileOpen ? 'Collapse pipeline steps' : 'Expand all 10 pipeline steps'}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-surface border border-border px-3 py-1.5 text-xs font-bold text-text cursor-pointer whitespace-nowrap shrink-0"
+            aria-label={mobileOpen ? 'Collapse pipeline steps list' : 'Expand all 10 pipeline steps'}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-surface border border-border px-3 py-1.5 text-xs font-bold text-text cursor-pointer whitespace-nowrap shrink-0 hover:bg-surface-raised"
           >
             <span>{mobileOpen ? 'Hide steps' : 'All steps'}</span>
             {mobileOpen ? (
@@ -186,7 +217,8 @@ export function PipelineStepper({ stages, activeTab, onSelectTab }: PipelineStep
           aria-valuemin={0}
           aria-valuemax={totalCount}
           aria-valuenow={completedCount}
-          className="h-2 w-full rounded-full bg-surface border border-border overflow-hidden"
+          aria-valuetext={`${progressSummary} (${progressPct}%)`}
+          className="h-2.5 w-full rounded-full bg-surface border border-border overflow-hidden"
         >
           <div
             className="h-full bg-success transition-[width] duration-300"
@@ -197,14 +229,15 @@ export function PipelineStepper({ stages, activeTab, onSelectTab }: PipelineStep
         {mobileOpen && (
           <ol
             id="mobile-pipeline-steps"
-            className="pt-2 border-t border-border divide-y divide-border"
+            aria-label="All 10 pipeline stages"
+            className="pt-2 border-t border-border space-y-1"
           >
             {stages.map((st) => {
               const targetTab = STAGE_TO_TAB[st.stage] || 'upload';
               const isCurrent = Boolean(activeTab && targetTab === activeTab);
               const meta = getStatusMeta(st.status);
               const StatusIcon = meta.Icon;
-              const ariaLabel = `Stage ${st.stage}: ${st.title} — ${meta.ariaLabel}${isCurrent ? ' (current view)' : ''}`;
+              const ariaLabel = `Stage ${st.stage} of ${totalCount}: ${st.title} — ${meta.ariaLabel}${isCurrent ? ', current tab' : ''}`;
 
               return (
                 <li key={st.stage}>
@@ -216,8 +249,10 @@ export function PipelineStepper({ stages, activeTab, onSelectTab }: PipelineStep
                     }}
                     aria-label={ariaLabel}
                     aria-current={isCurrent ? 'step' : undefined}
-                    className={`w-full flex items-center justify-between gap-3 py-2.5 px-2.5 rounded-lg text-left transition-colors cursor-pointer ${
-                      isCurrent ? 'bg-surface' : 'hover:bg-surface'
+                    className={`w-full flex items-center justify-between gap-3 py-2.5 px-3 rounded-xl text-left transition-colors cursor-pointer border ${
+                      isCurrent
+                        ? 'bg-surface border-primary/50'
+                        : 'border-transparent hover:bg-surface'
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -230,14 +265,22 @@ export function PipelineStepper({ stages, activeTab, onSelectTab }: PipelineStep
                       >
                         {st.stage}
                       </span>
-                      <span
-                        className={`truncate text-sm ${
-                          isCurrent ? 'font-bold text-text' : 'font-medium text-text-muted'
-                        }`}
-                      >
-                        {st.title}
-                      </span>
+                      <div className="min-w-0">
+                        <span
+                          className={`block truncate text-sm ${
+                            isCurrent ? 'font-bold text-text' : 'font-medium text-text-muted'
+                          }`}
+                        >
+                          {st.title}
+                        </span>
+                        {isCurrent && (
+                          <span className="block text-[11px] font-semibold text-primary">
+                            Current tab
+                          </span>
+                        )}
+                      </div>
                     </div>
+
                     <span
                       className={`inline-flex items-center gap-1 text-xs font-semibold shrink-0 whitespace-nowrap ${meta.textClass}`}
                     >

@@ -1,5 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Check,
   CheckCheck,
   Edit3,
@@ -12,12 +15,14 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
+import { type AriaSortValue, usePagedSort } from '../hooks/usePagedSort';
 import type {
   CleaningRuleConfig,
   ColumnSchemaRule,
   HumanActionType,
   PreservedDataset,
   ProcessedRow,
+  RawRow,
 } from '../types/pipeline';
 import {
   evaluateKeepEligibility,
@@ -25,7 +30,7 @@ import {
   ISSUE_CODE_LABEL,
   validateSingleRowValues,
 } from '../utils/pipelineEngine';
-import { Button, PageHeader } from './ui';
+import { Button, PageHeader, Pagination } from './ui';
 
 interface DataTablesViewProps {
   dataset: PreservedDataset;
@@ -52,6 +57,54 @@ interface DataTablesViewProps {
 }
 
 type TableSubTab = 'quarantined' | 'cleaned' | 'excluded' | 'original';
+
+interface SortableThProps {
+  label: string;
+  sortKey: string;
+  ariaSort: AriaSortValue;
+  onSort: (key: string) => void;
+  className?: string;
+  mono?: boolean;
+}
+
+function SortableTh({
+  label,
+  sortKey,
+  ariaSort,
+  onSort,
+  className = '',
+  mono = false,
+}: SortableThProps) {
+  const Icon =
+    ariaSort === 'ascending' ? ArrowUp : ariaSort === 'descending' ? ArrowDown : ArrowUpDown;
+
+  return (
+    <th scope="col" aria-sort={ariaSort} className={className}>
+      <button
+        type="button"
+        onClick={() => onSort(sortKey)}
+        className={`group inline-flex w-full items-center gap-1.5 text-left cursor-pointer rounded-sm text-white hover:text-white/90 focus-visible:outline-2 focus-visible:outline-white/80 ${
+          mono ? 'font-mono' : ''
+        }`}
+        aria-label={`Sort by ${label}${
+          ariaSort === 'ascending'
+            ? ' (currently ascending)'
+            : ariaSort === 'descending'
+            ? ' (currently descending)'
+            : ''
+        }`}
+      >
+        <span>{label}</span>
+        <Icon
+          className={`h-3.5 w-3.5 shrink-0 transition-opacity ${
+            ariaSort === 'none' ? 'opacity-45 group-hover:opacity-90' : 'opacity-100'
+          }`}
+          aria-hidden="true"
+        />
+      </button>
+    </th>
+  );
+}
 
 export function DataTablesView({
   dataset,
@@ -131,6 +184,58 @@ export function DataTablesView({
     () => dataset.rows.filter((r) => filterBySearch(r.values, String(r.sourceRow))),
     [dataset.rows, search]
   );
+
+  const getQuarantinedSortValue = useCallback((row: ProcessedRow, key: string) => {
+    if (key === '__row') return row.sourceRow;
+    if (key === '__reasons') return row.reasonCodes.join(', ');
+    return row.cleanedValues[key] ?? '';
+  }, []);
+
+  const getCleanedSortValue = useCallback(
+    (row: ProcessedRow, key: string) => {
+      if (key === '__row') return row.sourceRow;
+      if (key === '__status') {
+        if (row.status === 'approved_override') return 'Kept (warning confirmed)';
+        const fixed = dataset.headers.filter(
+          (h) => (row.originalValues[h] ?? '') !== (row.cleanedValues[h] ?? '')
+        ).length;
+        return fixed > 0 ? `Cleaned (${fixed} fixed)` : 'Clean';
+      }
+      return row.cleanedValues[key] ?? '';
+    },
+    [dataset.headers]
+  );
+
+  const getExcludedSortValue = useCallback((row: ProcessedRow, key: string) => {
+    if (key === '__row') return row.sourceRow;
+    if (key === '__reason') return row.humanDecision?.note || row.reasonCodes.join(', ');
+    return row.originalValues[key] ?? '';
+  }, []);
+
+  const getOriginalSortValue = useCallback((row: RawRow, key: string) => {
+    if (key === '__row') return row.sourceRow;
+    return row.values[key] ?? '';
+  }, []);
+
+  const quarantinedSort = usePagedSort(visibleQuarantined, {
+    getSortValue: getQuarantinedSortValue,
+    resetKey: `${dataset.id}|${search}|${reasonFilter}`,
+  });
+
+  const cleanedSort = usePagedSort(visibleCleaned, {
+    getSortValue: getCleanedSortValue,
+    resetKey: `${dataset.id}|${search}`,
+  });
+
+  const excludedSort = usePagedSort(visibleExcluded, {
+    getSortValue: getExcludedSortValue,
+    resetKey: `${dataset.id}|${search}`,
+  });
+
+  const originalSort = usePagedSort(visibleOriginal, {
+    getSortValue: getOriginalSortValue,
+    resetKey: `${dataset.id}|${search}`,
+  });
 
   const startEdit = (row: ProcessedRow) => {
     setActionRowNoteId(null);
@@ -409,31 +514,55 @@ export function DataTablesView({
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-sm">
-                <thead>
-                  <tr className="bg-slate-950/90 dark:bg-slate-950/70 text-white text-xs font-semibold">
-                    <th className="py-3.5 px-4 whitespace-nowrap">Row</th>
-                    {dataset.headers.map((h) => (
-                      <th key={h} className="py-3.5 px-3 font-mono whitespace-nowrap">
-                        {h}
+            <>
+              <div className="overflow-auto max-h-[65vh]">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="text-white text-xs font-semibold">
+                      <SortableTh
+                        label="Row"
+                        sortKey="__row"
+                        ariaSort={quarantinedSort.getAriaSort('__row')}
+                        onSort={quarantinedSort.toggleSort}
+                        className="sticky top-0 left-0 z-30 bg-slate-950 dark:bg-slate-900 border-r border-white/10 py-3.5 px-4 whitespace-nowrap"
+                      />
+                      {dataset.headers.map((h) => (
+                        <SortableTh
+                          key={h}
+                          label={h}
+                          sortKey={h}
+                          ariaSort={quarantinedSort.getAriaSort(h)}
+                          onSort={quarantinedSort.toggleSort}
+                          mono
+                          className="sticky top-0 z-20 bg-slate-950 dark:bg-slate-900 py-3.5 px-3 whitespace-nowrap"
+                        />
+                      ))}
+                      <SortableTh
+                        label="Reason codes"
+                        sortKey="__reasons"
+                        ariaSort={quarantinedSort.getAriaSort('__reasons')}
+                        onSort={quarantinedSort.toggleSort}
+                        className="sticky top-0 z-20 bg-slate-950 dark:bg-slate-900 py-3.5 px-3 whitespace-nowrap"
+                      />
+                      <th
+                        scope="col"
+                        className="sticky top-0 z-20 bg-slate-950 dark:bg-slate-900 py-3.5 px-4 text-right whitespace-nowrap"
+                      >
+                        Human review
                       </th>
-                    ))}
-                    <th className="py-3.5 px-3 whitespace-nowrap">Reason codes</th>
-                    <th className="py-3.5 px-4 text-right whitespace-nowrap">Human review</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-900/10 dark:divide-white/10">
-                  {visibleQuarantined.map((row) => {
-                    const isEditing = editingRow === row.sourceRow;
-                    const notePrompt =
-                      actionRowNoteId?.row === row.sourceRow ? actionRowNoteId : null;
-                    const keepInfo = evaluateKeepEligibility(row);
-                    return (
-                      <tr key={row.sourceRow} className="align-top">
-                        <td className="py-3.5 px-4 font-mono font-semibold text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap">
-                          #{row.sourceRow}
-                        </td>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-900/10 dark:divide-white/10">
+                    {quarantinedSort.pagedItems.map((row) => {
+                      const isEditing = editingRow === row.sourceRow;
+                      const notePrompt =
+                        actionRowNoteId?.row === row.sourceRow ? actionRowNoteId : null;
+                      const keepInfo = evaluateKeepEligibility(row);
+                      return (
+                        <tr key={row.sourceRow} className="align-top">
+                          <td className="sticky left-0 z-10 bg-surface-raised border-r border-border py-3.5 px-4 font-mono font-semibold text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap">
+                            #{row.sourceRow}
+                          </td>
                         {dataset.headers.map((h) => {
                           const cellIssues = row.issues.filter((i) => i.column === h);
                           const hasInvalid = cellIssues.some((i) => i.severity === 'invalid');
@@ -714,6 +843,18 @@ export function DataTablesView({
                 </tbody>
               </table>
             </div>
+            <Pagination
+              label="Quarantine table pagination"
+              page={quarantinedSort.page}
+              totalPages={quarantinedSort.totalPages}
+              pageSize={quarantinedSort.pageSize}
+              totalItems={quarantinedSort.totalItems}
+              startIndex={quarantinedSort.startIndex}
+              endIndex={quarantinedSort.endIndex}
+              onPageChange={quarantinedSort.setPage}
+              onPageSizeChange={quarantinedSort.setPageSize}
+            />
+            </>
           )}
         </section>
       )}
@@ -731,30 +872,54 @@ export function DataTablesView({
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-sm">
-                <thead>
-                  <tr className="bg-slate-950/90 dark:bg-slate-950/70 text-white text-xs font-semibold">
-                    <th className="py-3.5 px-4 whitespace-nowrap">Source row</th>
-                    {dataset.headers.map((h) => (
-                      <th key={h} className="py-3.5 px-3 font-mono whitespace-nowrap">
-                        {h}
+            <>
+              <div className="overflow-auto max-h-[65vh]">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="text-white text-xs font-semibold">
+                      <SortableTh
+                        label="Source row"
+                        sortKey="__row"
+                        ariaSort={cleanedSort.getAriaSort('__row')}
+                        onSort={cleanedSort.toggleSort}
+                        className="sticky top-0 left-0 z-30 bg-slate-950 dark:bg-slate-900 border-r border-white/10 py-3.5 px-4 whitespace-nowrap"
+                      />
+                      {dataset.headers.map((h) => (
+                        <SortableTh
+                          key={h}
+                          label={h}
+                          sortKey={h}
+                          ariaSort={cleanedSort.getAriaSort(h)}
+                          onSort={cleanedSort.toggleSort}
+                          mono
+                          className="sticky top-0 z-20 bg-slate-950 dark:bg-slate-900 py-3.5 px-3 whitespace-nowrap"
+                        />
+                      ))}
+                      <SortableTh
+                        label="Status"
+                        sortKey="__status"
+                        ariaSort={cleanedSort.getAriaSort('__status')}
+                        onSort={cleanedSort.toggleSort}
+                        className="sticky top-0 z-20 bg-slate-950 dark:bg-slate-900 py-3.5 px-3 whitespace-nowrap"
+                      />
+                      <th
+                        scope="col"
+                        className="sticky top-0 z-20 bg-slate-950 dark:bg-slate-900 py-3.5 px-4 text-right whitespace-nowrap"
+                      >
+                        Lineage
                       </th>
-                    ))}
-                    <th className="py-3.5 px-3 whitespace-nowrap">Status</th>
-                    <th className="py-3.5 px-4 text-right whitespace-nowrap">Lineage</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-900/8 dark:divide-white/8">
-                  {visibleCleaned.map((row) => {
-                    const changedCols = dataset.headers.filter(
-                      (h) => (row.originalValues[h] ?? '') !== (row.cleanedValues[h] ?? '')
-                    );
-                    return (
-                      <tr key={row.sourceRow} className="hover:bg-white/35 dark:hover:bg-white/5">
-                        <td className="py-3 px-4 font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300">
-                          #{row.sourceRow}
-                        </td>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-900/8 dark:divide-white/8">
+                    {cleanedSort.pagedItems.map((row) => {
+                      const changedCols = dataset.headers.filter(
+                        (h) => (row.originalValues[h] ?? '') !== (row.cleanedValues[h] ?? '')
+                      );
+                      return (
+                        <tr key={row.sourceRow} className="hover:bg-white/35 dark:hover:bg-white/5">
+                          <td className="sticky left-0 z-10 bg-surface-raised border-r border-border py-3 px-4 font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300">
+                            #{row.sourceRow}
+                          </td>
                         {dataset.headers.map((h) => {
                           const wasChanged = changedCols.includes(h);
                           return (
@@ -820,6 +985,18 @@ export function DataTablesView({
                 </tbody>
               </table>
             </div>
+            <Pagination
+              label="Cleaned table pagination"
+              page={cleanedSort.page}
+              totalPages={cleanedSort.totalPages}
+              pageSize={cleanedSort.pageSize}
+              totalItems={cleanedSort.totalItems}
+              startIndex={cleanedSort.startIndex}
+              endIndex={cleanedSort.endIndex}
+              onPageChange={cleanedSort.setPage}
+              onPageSizeChange={cleanedSort.setPageSize}
+            />
+            </>
           )}
         </section>
       )}
@@ -838,26 +1015,50 @@ export function DataTablesView({
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-sm">
-                <thead>
-                  <tr className="bg-slate-950/90 dark:bg-slate-950/70 text-white text-xs font-semibold">
-                    <th className="py-3.5 px-4 whitespace-nowrap">Source row</th>
-                    {dataset.headers.map((h) => (
-                      <th key={h} className="py-3.5 px-3 font-mono whitespace-nowrap">
-                        {h}
+            <>
+              <div className="overflow-auto max-h-[65vh]">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="text-white text-xs font-semibold">
+                      <SortableTh
+                        label="Source row"
+                        sortKey="__row"
+                        ariaSort={excludedSort.getAriaSort('__row')}
+                        onSort={excludedSort.toggleSort}
+                        className="sticky top-0 left-0 z-30 bg-slate-950 dark:bg-slate-900 border-r border-white/10 py-3.5 px-4 whitespace-nowrap"
+                      />
+                      {dataset.headers.map((h) => (
+                        <SortableTh
+                          key={h}
+                          label={h}
+                          sortKey={h}
+                          ariaSort={excludedSort.getAriaSort(h)}
+                          onSort={excludedSort.toggleSort}
+                          mono
+                          className="sticky top-0 z-20 bg-slate-950 dark:bg-slate-900 py-3.5 px-3 whitespace-nowrap"
+                        />
+                      ))}
+                      <SortableTh
+                        label="Exclusion reason"
+                        sortKey="__reason"
+                        ariaSort={excludedSort.getAriaSort('__reason')}
+                        onSort={excludedSort.toggleSort}
+                        className="sticky top-0 z-20 bg-slate-950 dark:bg-slate-900 py-3.5 px-3 whitespace-nowrap"
+                      />
+                      <th
+                        scope="col"
+                        className="sticky top-0 z-20 bg-slate-950 dark:bg-slate-900 py-3.5 px-4 text-right whitespace-nowrap"
+                      >
+                        Lineage
                       </th>
-                    ))}
-                    <th className="py-3.5 px-3 whitespace-nowrap">Exclusion reason</th>
-                    <th className="py-3.5 px-4 text-right whitespace-nowrap">Lineage</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-900/8 dark:divide-white/8">
-                  {visibleExcluded.map((row) => (
-                    <tr key={row.sourceRow} className="opacity-90 hover:opacity-100">
-                      <td className="py-3 px-4 font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300">
-                        #{row.sourceRow}
-                      </td>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-900/8 dark:divide-white/8">
+                    {excludedSort.pagedItems.map((row) => (
+                      <tr key={row.sourceRow} className="opacity-90 hover:opacity-100">
+                        <td className="sticky left-0 z-10 bg-surface-raised border-r border-border py-3 px-4 font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300">
+                          #{row.sourceRow}
+                        </td>
                       {dataset.headers.map((h) => (
                         <td key={h} className="py-3 px-3 font-mono text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap">
                           {row.originalValues[h] || '—'}
@@ -891,6 +1092,18 @@ export function DataTablesView({
                 </tbody>
               </table>
             </div>
+            <Pagination
+              label="Excluded table pagination"
+              page={excludedSort.page}
+              totalPages={excludedSort.totalPages}
+              pageSize={excludedSort.pageSize}
+              totalItems={excludedSort.totalItems}
+              startIndex={excludedSort.startIndex}
+              endIndex={excludedSort.endIndex}
+              onPageChange={excludedSort.setPage}
+              onPageSizeChange={excludedSort.setPageSize}
+            />
+            </>
           )}
         </section>
       )}
@@ -906,22 +1119,34 @@ export function DataTablesView({
               SHA-256: {dataset.sha256.slice(0, 20)}…
             </span>
           </div>
-          <div className="overflow-x-auto">
+          <div className="overflow-auto max-h-[65vh]">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
-                <tr className="bg-slate-950/90 dark:bg-slate-950/70 text-white text-xs font-semibold">
-                  <th className="py-3.5 px-4 whitespace-nowrap">Source row</th>
+                <tr className="text-white text-xs font-semibold">
+                  <SortableTh
+                    label="Source row"
+                    sortKey="__row"
+                    ariaSort={originalSort.getAriaSort('__row')}
+                    onSort={originalSort.toggleSort}
+                    className="sticky top-0 left-0 z-30 bg-slate-950 dark:bg-slate-900 border-r border-white/10 py-3.5 px-4 whitespace-nowrap"
+                  />
                   {dataset.headers.map((h) => (
-                    <th key={h} className="py-3.5 px-3 font-mono whitespace-nowrap">
-                      {h}
-                    </th>
+                    <SortableTh
+                      key={h}
+                      label={h}
+                      sortKey={h}
+                      ariaSort={originalSort.getAriaSort(h)}
+                      onSort={originalSort.toggleSort}
+                      mono
+                      className="sticky top-0 z-20 bg-slate-950 dark:bg-slate-900 py-3.5 px-3 whitespace-nowrap"
+                    />
                   ))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-900/8 dark:divide-white/8">
-                {visibleOriginal.map((r) => (
+                {originalSort.pagedItems.map((r) => (
                   <tr key={r.sourceRow} className="hover:bg-white/30 dark:hover:bg-white/5">
-                    <td className="py-3 px-4 font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300">
+                    <td className="sticky left-0 z-10 bg-surface-raised border-r border-border py-3 px-4 font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300">
                       #{r.sourceRow}
                     </td>
                     {dataset.headers.map((h) => (
@@ -938,6 +1163,17 @@ export function DataTablesView({
               </tbody>
             </table>
           </div>
+          <Pagination
+            label="Original table pagination"
+            page={originalSort.page}
+            totalPages={originalSort.totalPages}
+            pageSize={originalSort.pageSize}
+            totalItems={originalSort.totalItems}
+            startIndex={originalSort.startIndex}
+            endIndex={originalSort.endIndex}
+            onPageChange={originalSort.setPage}
+            onPageSizeChange={originalSort.setPageSize}
+          />
         </section>
       )}
     </div>

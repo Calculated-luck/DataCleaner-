@@ -13,6 +13,12 @@ import {
 import { SAMPLE_DATASETS, type SampleDatasetDef } from '../data/samples';
 import type { PreservedDataset } from '../types/pipeline';
 import { formatBytes } from '../utils/fileParser';
+import {
+  FILE_ACCEPT_ATTRIBUTE,
+  sanitizeFileName,
+  validateFileName,
+  validateFileSelectionCount,
+} from '../utils/fileValidation';
 
 interface UploadStageProps {
   dataset: PreservedDataset | null;
@@ -24,6 +30,7 @@ interface UploadStageProps {
   onProceedToProfile: () => void;
   isProcessing: boolean;
   uploadError: string | null;
+  onUploadError?: (msg: string | null) => void;
 }
 
 const QUALITY_FAILURES = [
@@ -47,6 +54,7 @@ export function UploadStage({
   onProceedToProfile,
   isProcessing,
   uploadError,
+  onUploadError,
 }: UploadStageProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -55,11 +63,32 @@ export function UploadStage({
   const [pasteName, setPasteName] = useState('pasted_dataset.csv');
   const [copiedHash, setCopiedHash] = useState(false);
 
+  const resetFileInput = () => {
+    if (inputRef.current) {
+      inputRef.current.value = '';
+    }
+  };
+
+  const processSelectedFiles = (files: FileList | null) => {
+    const count = files?.length ?? 0;
+    const countCheck = validateFileSelectionCount(count);
+    if (!countCheck.valid) {
+      onUploadError?.(countCheck.error);
+      resetFileInput();
+      return;
+    }
+    const file = files?.[0];
+    if (file) {
+      onUploadError?.(null);
+      onUploadFile(file);
+    }
+    resetFileInput();
+  };
+
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) onUploadFile(file);
+    processSelectedFiles(e.dataTransfer.files);
   };
 
   const handleCopyHash = async () => {
@@ -76,9 +105,15 @@ export function UploadStage({
   const handlePasteSubmit = () => {
     const trimmed = pasteText.trim();
     if (!trimmed) return;
-    const cleanName = pasteName.trim() || 'pasted_dataset.csv';
-    const finalName = cleanName.toLowerCase().endsWith('.csv') ? cleanName : `${cleanName}.csv`;
-    onPasteCsv(trimmed, finalName);
+    onUploadError?.(null);
+    const rawName = pasteName.trim() || 'pasted_dataset.csv';
+    const candidate = rawName.toLowerCase().endsWith('.csv') ? rawName : `${rawName}.csv`;
+    const nameCheck = validateFileName(candidate);
+    if (!nameCheck.valid) {
+      onUploadError?.(`${nameCheck.check.name}: ${nameCheck.check.detail}`);
+      return;
+    }
+    onPasteCsv(trimmed, sanitizeFileName(nameCheck.sanitizedName));
   };
 
   return (
@@ -191,12 +226,10 @@ export function UploadStage({
               <input
                 ref={inputRef}
                 type="file"
-                accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+                accept={FILE_ACCEPT_ATTRIBUTE}
                 className="hidden"
                 onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) onUploadFile(file);
-                  e.target.value = '';
+                  processSelectedFiles(e.target.files);
                 }}
               />
               <div className="h-16 w-16 rounded-2xl bg-[#4285F4]/14 dark:bg-[#4285F4]/20 flex items-center justify-center">
@@ -240,8 +273,10 @@ export function UploadStage({
 
           {uploadError && (
             <div
-              role="alert"
-              className="rounded-xl border border-rose-500/35 bg-rose-500/12 px-4 py-3 text-sm font-semibold text-rose-800 dark:text-rose-200"
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+              className="rounded-xl border border-danger/40 bg-danger/10 px-4 py-3 text-sm font-semibold text-danger"
             >
               {uploadError}
             </div>

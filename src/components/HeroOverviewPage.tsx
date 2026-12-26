@@ -311,8 +311,8 @@ export function HeroOverviewPage({
                               {ex.sourceRow ? `Row #${ex.sourceRow} · ` : ''}
                               {ex.column}
                             </p>
-                            <div className="flex flex-wrap items-center gap-2 font-mono text-xs sm:text-sm">
-                              <span className="text-text-muted line-through decoration-danger/60">
+                            <div className="flex flex-wrap items-center gap-2 font-mono text-xs sm:text-sm min-w-0">
+                              <span className="text-text-muted line-through decoration-danger/60 break-all">
                                 {ex.before}
                               </span>
                               <ArrowRight
@@ -320,7 +320,7 @@ export function HeroOverviewPage({
                                 aria-hidden="true"
                               />
                               <span
-                                className={`font-bold ${
+                                className={`font-bold break-all ${
                                   isClean ? 'text-success' : 'text-attention'
                                 }`}
                               >
@@ -353,7 +353,7 @@ export function HeroOverviewPage({
                   <p className="text-xs font-bold text-text-muted">
                     Completeness (before vs. after)
                   </p>
-                  {deltaPct !== 0 && (
+                  {Math.abs(deltaPct) >= 0.05 && (
                     <span
                       className={`font-mono text-xs font-bold tabular-nums ${
                         deltaPct > 0 ? 'text-success' : 'text-danger'

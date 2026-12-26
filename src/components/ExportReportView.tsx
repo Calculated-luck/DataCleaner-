@@ -15,6 +15,7 @@ import {
   formatBytes,
   triggerDownload,
 } from '../utils/fileParser';
+import { sanitizeDownloadBaseName } from '../utils/fileValidation';
 import { shortHash } from '../utils/hash';
 import { Button, PageHeader } from './ui';
 
@@ -33,7 +34,7 @@ export function ExportReportView({
   auditEvents,
   onNotify,
 }: ExportReportViewProps) {
-  const baseName = dataset.fileName.replace(/\.(csv|xlsx|xls)$/i, '');
+  const baseName = sanitizeDownloadBaseName(dataset.fileName);
   const [copiedId, setCopiedId] = useState<'csv' | 'md' | null>(null);
 
   const copyText = async (text: string, id: 'csv' | 'md', label: string) => {
