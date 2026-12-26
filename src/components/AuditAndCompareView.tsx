@@ -8,12 +8,17 @@ import {
 } from 'lucide-react';
 import type { AuditEvent, PipelineRunSummary } from '../types/pipeline';
 import { shortHash } from '../utils/hash';
+import type { SnapshotRecord } from '../utils/snapshotTimeline';
+import { SnapshotTimelinePanel } from './SnapshotTimelinePanel';
 import { Button, PageHeader } from './ui';
 
 interface AuditAndCompareViewProps {
   auditEvents: AuditEvent[];
   savedRuns: PipelineRunSummary[];
   currentRun: PipelineRunSummary | null;
+  snapshots: SnapshotRecord[];
+  onSaveCheckpoint: (label: string) => void;
+  onRestoreSnapshot: (id: string) => void;
   onRerunAndSaveSnapshot: () => void;
   onClearHistory: () => void;
 }
@@ -22,6 +27,9 @@ export function AuditAndCompareView({
   auditEvents,
   savedRuns,
   currentRun,
+  snapshots,
+  onSaveCheckpoint,
+  onRestoreSnapshot,
   onRerunAndSaveSnapshot,
   onClearHistory,
 }: AuditAndCompareViewProps) {
@@ -68,6 +76,13 @@ export function AuditAndCompareView({
             <span>Re-run &amp; compare</span>
           </Button>
         }
+      />
+
+      {/* Snapshot Timeline & Checkpoints */}
+      <SnapshotTimelinePanel
+        snapshots={snapshots}
+        onSaveCheckpoint={onSaveCheckpoint}
+        onRestoreSnapshot={onRestoreSnapshot}
       />
 
       {/* Step 7 Repeatability / Compare Two Runs Panel */}

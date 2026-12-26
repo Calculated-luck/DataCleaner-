@@ -24,7 +24,9 @@ import type {
   RuleRecipePreset,
   WorkspaceTab,
 } from './types/pipeline';
+import { computeDatasetDiff } from './utils/cellDiffEngine';
 import { parseBufferSheet, parseSampleCsv, parseUploadedFile } from './utils/fileParser';
+import type { RowDensity } from './utils/gridFilterEngine';
 import { computeSha256FromText } from './utils/hash';
 import {
   buildDefaultRuleConfig,
@@ -44,6 +46,12 @@ import {
 } from './utils/pipelineEngine';
 import { preserveUploadedFile } from './utils/preserveUploadedFile';
 import { runStartupReconciliation } from './utils/reconcileStorage';
+import {
+  addSnapshot,
+  createSnapshot,
+  restoreSnapshot,
+  type SnapshotRecord,
+} from './utils/snapshotTimeline';
 
 const NAV_TABS: Array<{ id: WorkspaceTab; label: string }> = [
   { id: 'upload', label: 'Upload' },
@@ -86,6 +94,10 @@ export default function App() {
       summary: PipelineRunSummary;
     }>
   >([]);
+  const [rowNotes, setRowNotes] = useState<Record<number, string>>({});
+  const [hiddenColumns, setHiddenColumns] = useState<string[]>([]);
+  const [rowDensity, setRowDensity] = useState<RowDensity>('comfortable');
+  const [snapshots, setSnapshots] = useState<SnapshotRecord[]>([]);
 
   // Retain raw uploaded workbook buffer for instant multi-sheet switching
   const workbookBufferRef = useRef<{
@@ -128,7 +140,7 @@ export default function App() {
       ds: PreservedDataset,
       activeSchema: ColumnSchemaRule[],
       activeRules: CleaningRuleConfig,
-      options?: { saveSnapshot?: boolean; notifyText?: string }
+      options?: { saveSnapshot?: boolean; captureBaseline?: boolean; notifyText?: string }
     ) => {
       const result = await runCleaningPipeline(ds, activeSchema, activeRules);
       setBeforeProfile(result.beforeProfile);
@@ -137,6 +149,27 @@ export default function App() {
       setAuditEvents(result.auditEvents);
       setCurrentRun(result.summary);
       setReviewHistory([]);
+      if (options?.captureBaseline) {
+        const diff = computeDatasetDiff(ds.rows, result.processedRows, ds.headers, {
+          idColumn: activeRules.primaryKeyColumn,
+        });
+        const changedCellCount =
+          diff.totalModifiedCells + diff.totalClearedCells + diff.totalFilledCells;
+        const baseline = createSnapshot({
+          label: `Baseline (${ds.sheetName || ds.fileName})`,
+          rules: activeRules,
+          schema: activeSchema,
+          processedRows: result.processedRows,
+          auditEvents: result.auditEvents,
+          afterProfile: result.afterProfile,
+          summary: result.summary,
+          changedCellCount,
+          rowNotes: {},
+        });
+        setSnapshots([baseline]);
+        setRowNotes({});
+        setHiddenColumns([]);
+      }
       if (options?.saveSnapshot) {
         const updated = savePipelineRun(result.summary);
         setSavedRuns(updated);
@@ -160,7 +193,10 @@ export default function App() {
       setDataset(ds);
       setSchema(inferred);
       setRules(defaultRules);
-      await executePipeline(ds, inferred, defaultRules, { saveSnapshot: false });
+      await executePipeline(ds, inferred, defaultRules, {
+        saveSnapshot: false,
+        captureBaseline: true,
+      });
       void runStartupReconciliation();
     };
     boot();
@@ -182,6 +218,7 @@ export default function App() {
       setRules(defaultRules);
       await executePipeline(ds, inferred, defaultRules, {
         saveSnapshot: true,
+        captureBaseline: true,
         notifyText: `Loaded "${sample.title}" (${ds.rows.length} rows) with SHA-256 hash.`,
       });
     } finally {
@@ -211,6 +248,7 @@ export default function App() {
       setRules(defaultRules);
       await executePipeline(ds, inferred, defaultRules, {
         saveSnapshot: true,
+        captureBaseline: true,
         notifyText: `Loaded pasted dataset "${fileName}" (${ds.rows.length} rows).`,
       });
     } finally {
@@ -288,6 +326,7 @@ export default function App() {
       setRules(defaultRules);
       await executePipeline(ds, inferred, defaultRules, {
         saveSnapshot: true,
+        captureBaseline: true,
         notifyText: `Uploaded ${ds.fileName} (${ds.rows.length} rows) — ${preserveNote}.`,
       });
     } catch (err) {
@@ -329,6 +368,7 @@ export default function App() {
       setRules(defaultRules);
       await executePipeline(ds, inferred, defaultRules, {
         saveSnapshot: true,
+        captureBaseline: true,
         notifyText: `Switched to sheet "${sheetName}" (${ds.rows.length} rows).`,
       });
     } finally {
@@ -600,6 +640,88 @@ export default function App() {
     notify('Cleared saved snapshot history.');
   };
 
+  const datasetDiff = useMemo(
+    () =>
+      computeDatasetDiff(dataset?.rows, processedRows, dataset?.headers, {
+        idColumn: rules?.primaryKeyColumn,
+      }),
+    [dataset?.rows, dataset?.headers, processedRows, rules?.primaryKeyColumn]
+  );
+
+  const totalChangedCells =
+    datasetDiff.totalModifiedCells + datasetDiff.totalClearedCells + datasetDiff.totalFilledCells;
+
+  const handleSaveRowNote = useCallback((sourceRow: number, text: string) => {
+    const trimmed = text.trim();
+    setRowNotes((prev) => {
+      if (!trimmed) {
+        const next = { ...prev };
+        delete next[sourceRow];
+        return next;
+      }
+      return { ...prev, [sourceRow]: trimmed };
+    });
+  }, []);
+
+  const handleDeleteRowNote = useCallback((sourceRow: number) => {
+    setRowNotes((prev) => {
+      if (!(sourceRow in prev)) return prev;
+      const next = { ...prev };
+      delete next[sourceRow];
+      return next;
+    });
+  }, []);
+
+  const handleToggleColumnVisibility = useCallback((column: string) => {
+    setHiddenColumns((prev) =>
+      prev.includes(column) ? prev.filter((c) => c !== column) : [...prev, column]
+    );
+  }, []);
+
+  const handleShowAllColumns = useCallback(() => {
+    setHiddenColumns([]);
+  }, []);
+
+  const handleSaveCheckpoint = useCallback(
+    (label: string) => {
+      if (!rules) return;
+      const snapshot = createSnapshot({
+        label,
+        rules,
+        schema,
+        processedRows,
+        auditEvents,
+        afterProfile,
+        summary: currentRun,
+        changedCellCount: totalChangedCells,
+        rowNotes,
+      });
+      setSnapshots((prev) => addSnapshot(prev, snapshot));
+      notify(`Saved checkpoint "${snapshot.label}".`);
+    },
+    [rules, schema, processedRows, auditEvents, afterProfile, currentRun, totalChangedCells, rowNotes, notify]
+  );
+
+  const handleRestoreSnapshot = useCallback(
+    (id: string) => {
+      const restored = restoreSnapshot(snapshots, id);
+      if (!restored) {
+        notify('Checkpoint could not be restored.');
+        return;
+      }
+      setRules(restored.rules);
+      setSchema(restored.schema);
+      setProcessedRows(restored.processedRows);
+      setAuditEvents(restored.auditEvents);
+      setAfterProfile(restored.afterProfile);
+      setCurrentRun(restored.summary);
+      setRowNotes(restored.rowNotes);
+      setReviewHistory([]);
+      notify(`Restored checkpoint "${restored.label}".`);
+    },
+    [snapshots, notify]
+  );
+
   const rowSplitCounts = useMemo(
     () => ({
       cleaned: processedRows.filter((r) => r.status === 'cleaned').length,
@@ -844,6 +966,15 @@ export default function App() {
             processedRows={processedRows}
             schema={schema}
             rules={rules}
+            datasetDiff={datasetDiff}
+            rowNotes={rowNotes}
+            onSaveRowNote={handleSaveRowNote}
+            onDeleteRowNote={handleDeleteRowNote}
+            hiddenColumns={hiddenColumns}
+            onToggleColumnVisibility={handleToggleColumnVisibility}
+            onShowAllColumns={handleShowAllColumns}
+            rowDensity={rowDensity}
+            onChangeRowDensity={setRowDensity}
             canUndo={reviewHistory.length > 0}
             undoCount={reviewHistory.length}
             lastUndoLabel={reviewHistory[reviewHistory.length - 1]?.label}
@@ -866,6 +997,9 @@ export default function App() {
             auditEvents={auditEvents}
             savedRuns={savedRuns}
             currentRun={currentRun}
+            snapshots={snapshots}
+            onSaveCheckpoint={handleSaveCheckpoint}
+            onRestoreSnapshot={handleRestoreSnapshot}
             onRerunAndSaveSnapshot={handleRunAndSaveSnapshot}
             onClearHistory={handleClearHistory}
           />

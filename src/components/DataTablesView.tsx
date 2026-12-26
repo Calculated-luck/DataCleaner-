@@ -1,16 +1,20 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
   Check,
   CheckCheck,
+  Columns3,
+  Copy,
   Edit3,
+  GitCompareArrows,
   History,
   Lock,
   RotateCcw,
   Search,
   ShieldAlert,
+  StickyNote,
   Trash2,
   Undo2,
   X,
@@ -24,12 +28,28 @@ import type {
   ProcessedRow,
   RawRow,
 } from '../types/pipeline';
+import type { CellDiffStatus, DatasetDiffResult } from '../utils/cellDiffEngine';
+import {
+  type ColumnFilter,
+  createEmptyGridFilterState,
+  filterGridRows,
+  getActiveFilterChips,
+  type GridFilterState,
+  removeFilterChip,
+  type RowDensity,
+  type SelectionFormat,
+  serializeFilterStateKey,
+  serializeSelection,
+} from '../utils/gridFilterEngine';
 import {
   evaluateKeepEligibility,
   getAmbiguousDateOptions,
   ISSUE_CODE_LABEL,
   validateSingleRowValues,
 } from '../utils/pipelineEngine';
+import { ColumnFilterPopover } from './ColumnFilterPopover';
+import { RowDiffDrawer } from './RowDiffDrawer';
+import { RowNotePopover } from './RowNotePopover';
 import { Button, PageHeader, Pagination } from './ui';
 
 interface DataTablesViewProps {
@@ -37,6 +57,15 @@ interface DataTablesViewProps {
   processedRows: ProcessedRow[];
   schema: ColumnSchemaRule[];
   rules: CleaningRuleConfig;
+  datasetDiff: DatasetDiffResult;
+  rowNotes: Record<number, string>;
+  onSaveRowNote: (sourceRow: number, text: string) => void;
+  onDeleteRowNote: (sourceRow: number) => void;
+  hiddenColumns: string[];
+  onToggleColumnVisibility: (column: string) => void;
+  onShowAllColumns: () => void;
+  rowDensity: RowDensity;
+  onChangeRowDensity: (density: RowDensity) => void;
   canUndo: boolean;
   undoCount: number;
   lastUndoLabel?: string;
@@ -58,6 +87,53 @@ interface DataTablesViewProps {
 
 type TableSubTab = 'quarantined' | 'cleaned' | 'excluded' | 'original';
 
+const DENSITY_CELL_CLASS: Record<RowDensity, string> = {
+  compact: 'py-1.5 px-2.5',
+  comfortable: 'py-2.5 px-3',
+  spacious: 'py-4 px-3.5',
+};
+
+const DENSITY_ROW_NUM_CLASS: Record<RowDensity, string> = {
+  compact: 'py-1.5 px-3',
+  comfortable: 'py-2.5 px-3.5',
+  spacious: 'py-4 px-4',
+};
+
+const DIFF_CELL_CLASS: Record<CellDiffStatus, string> = {
+  unchanged: 'text-slate-900 dark:text-slate-100',
+  modified: 'bg-primary/12 text-slate-950 dark:text-slate-100 font-semibold',
+  filled: 'bg-success/12 text-slate-950 dark:text-slate-100 font-semibold',
+  cleared: 'bg-attention/14 text-slate-950 dark:text-slate-100 font-semibold',
+};
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+  if (typeof document !== 'undefined') {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    try {
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    } finally {
+      document.body.removeChild(textarea);
+    }
+  }
+  return false;
+}
+
 interface SortableThProps {
   label: string;
   sortKey: string;
@@ -65,6 +141,12 @@ interface SortableThProps {
   onSort: (key: string) => void;
   className?: string;
   mono?: boolean;
+  filterProps?: {
+    column: string;
+    dataType: 'text' | 'number';
+    activeFilter: ColumnFilter | undefined;
+    onApply: (column: string, filter: ColumnFilter | undefined) => void;
+  };
 }
 
 function SortableTh({
@@ -74,34 +156,45 @@ function SortableTh({
   onSort,
   className = '',
   mono = false,
+  filterProps,
 }: SortableThProps) {
   const Icon =
     ariaSort === 'ascending' ? ArrowUp : ariaSort === 'descending' ? ArrowDown : ArrowUpDown;
 
   return (
     <th scope="col" aria-sort={ariaSort} className={className}>
-      <button
-        type="button"
-        onClick={() => onSort(sortKey)}
-        className={`group inline-flex w-full items-center gap-1.5 text-left cursor-pointer rounded-sm text-white hover:text-white/90 focus-visible:outline-2 focus-visible:outline-white/80 ${
-          mono ? 'font-mono' : ''
-        }`}
-        aria-label={`Sort by ${label}${
-          ariaSort === 'ascending'
-            ? ' (currently ascending)'
-            : ariaSort === 'descending'
-            ? ' (currently descending)'
-            : ''
-        }`}
-      >
-        <span>{label}</span>
-        <Icon
-          className={`h-3.5 w-3.5 shrink-0 transition-opacity ${
-            ariaSort === 'none' ? 'opacity-45 group-hover:opacity-90' : 'opacity-100'
+      <div className="flex items-center justify-between gap-1">
+        <button
+          type="button"
+          onClick={() => onSort(sortKey)}
+          className={`group inline-flex items-center gap-1.5 text-left cursor-pointer rounded-sm text-white hover:text-white/90 focus-visible:outline-2 focus-visible:outline-white/80 ${
+            mono ? 'font-mono' : ''
           }`}
-          aria-hidden="true"
-        />
-      </button>
+          aria-label={`Sort by ${label}${
+            ariaSort === 'ascending'
+              ? ' (currently ascending)'
+              : ariaSort === 'descending'
+              ? ' (currently descending)'
+              : ''
+          }`}
+        >
+          <span>{label}</span>
+          <Icon
+            className={`h-3.5 w-3.5 shrink-0 transition-opacity ${
+              ariaSort === 'none' ? 'opacity-45 group-hover:opacity-90' : 'opacity-100'
+            }`}
+            aria-hidden="true"
+          />
+        </button>
+        {filterProps && (
+          <ColumnFilterPopover
+            column={filterProps.column}
+            dataType={filterProps.dataType}
+            activeFilter={filterProps.activeFilter}
+            onApply={filterProps.onApply}
+          />
+        )}
+      </div>
     </th>
   );
 }
@@ -111,6 +204,15 @@ export function DataTablesView({
   processedRows,
   schema,
   rules,
+  datasetDiff,
+  rowNotes,
+  onSaveRowNote,
+  onDeleteRowNote,
+  hiddenColumns,
+  onToggleColumnVisibility,
+  onShowAllColumns,
+  rowDensity,
+  onChangeRowDensity,
   canUndo,
   undoCount,
   lastUndoLabel,
@@ -125,12 +227,90 @@ export function DataTablesView({
   );
   const [search, setSearch] = useState('');
   const [reasonFilter, setReasonFilter] = useState('ALL');
+  const [filterState, setFilterState] = useState<GridFilterState>(() =>
+    createEmptyGridFilterState()
+  );
+  const [columnsMenuOpen, setColumnsMenuOpen] = useState(false);
+  const columnsMenuRef = useRef<HTMLDivElement>(null);
+  const [selectedRowsByTab, setSelectedRowsByTab] = useState<Record<TableSubTab, number[]>>({
+    quarantined: [],
+    cleaned: [],
+    excluded: [],
+    original: [],
+  });
+  const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
+  const [diffDrawerRow, setDiffDrawerRow] = useState<ProcessedRow | null>(null);
   const [editingRow, setEditingRow] = useState<number | null>(null);
   const [editDraft, setEditDraft] = useState<Record<string, string>>({});
   const [reviewNote, setReviewNote] = useState('');
   const [actionRowNoteId, setActionRowNoteId] = useState<{ row: number; action: 'keep_as_is' | 'exclude' } | null>(null);
   const [bulkExcludePrompt, setBulkExcludePrompt] = useState(false);
   const [bulkExcludeNote, setBulkExcludeNote] = useState('');
+
+  // Clear local selections & facet filters when switching datasets
+  useEffect(() => {
+    setSelectedRowsByTab({ quarantined: [], cleaned: [], excluded: [], original: [] });
+    setFilterState(createEmptyGridFilterState());
+    setDiffDrawerRow(null);
+  }, [dataset.id]);
+
+  // Close column visibility popover on outside click / Escape
+  useEffect(() => {
+    if (!columnsMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (columnsMenuRef.current && !columnsMenuRef.current.contains(e.target as Node)) {
+        setColumnsMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setColumnsMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [columnsMenuOpen]);
+
+  useEffect(() => {
+    if (!copyFeedback) return;
+    const timer = window.setTimeout(() => setCopyFeedback(null), 2400);
+    return () => window.clearTimeout(timer);
+  }, [copyFeedback]);
+
+  const hiddenSet = useMemo(() => new Set(hiddenColumns), [hiddenColumns]);
+  const visibleHeaders = useMemo(
+    () => dataset.headers.filter((h) => !hiddenSet.has(h)),
+    [dataset.headers, hiddenSet]
+  );
+
+  const columnFilterTypes = useMemo(() => {
+    const map: Record<string, 'text' | 'number'> = {};
+    for (const col of dataset.headers) {
+      const rule = schema.find((s) => s.column === col);
+      map[col] = rule?.expectedType === 'number' || rule?.expectedType === 'integer' ? 'number' : 'text';
+    }
+    return map;
+  }, [dataset.headers, schema]);
+
+  const handleApplyColumnFilter = useCallback((column: string, filter: ColumnFilter | undefined) => {
+    setFilterState((prev) => {
+      const nextCols = { ...prev.columnFilters };
+      if (!filter) delete nextCols[column];
+      else nextCols[column] = filter;
+      return { ...prev, columnFilters: nextCols };
+    });
+  }, []);
+
+  const activeFilterChips = useMemo(
+    () => getActiveFilterChips(filterState, dataset.headers),
+    [filterState, dataset.headers]
+  );
+
+  const filterKey = useMemo(() => serializeFilterStateKey(filterState), [filterState]);
+  const cellPad = DENSITY_CELL_CLASS[rowDensity];
+  const rowNumPad = DENSITY_ROW_NUM_CLASS[rowDensity];
 
   const quarantinedRows = useMemo(
     () => processedRows.filter((r) => r.status === 'quarantined'),
@@ -151,38 +331,66 @@ export function DataTablesView({
     return Array.from(set).sort();
   }, [quarantinedRows]);
 
-  const filterBySearch = (values: Record<string, string>, extra = '') => {
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      Object.values(values).some((v) => String(v).toLowerCase().includes(q)) ||
-      extra.toLowerCase().includes(q)
-    );
-  };
-
   const visibleQuarantined = useMemo(() => {
-    return quarantinedRows.filter((r) => {
-      if (reasonFilter !== 'ALL' && !r.reasonCodes.includes(reasonFilter as never)) return false;
-      return filterBySearch(r.cleanedValues, `${r.sourceRow} ${r.reasonCodes.join(' ')}`);
+    const byReason =
+      reasonFilter === 'ALL'
+        ? quarantinedRows
+        : quarantinedRows.filter((r) => r.reasonCodes.includes(reasonFilter as never));
+    return filterGridRows(byReason, {
+      state: filterState,
+      search,
+      getSourceRow: (r) => r.sourceRow,
+      getCellValue: (r, col) => r.cleanedValues[col] ?? '',
+      getSearchExtra: (r) =>
+        `${r.sourceRow} ${r.reasonCodes.join(' ')} ${Object.values(r.cleanedValues).join(' ')} ${rowNotes[r.sourceRow] ?? ''}`,
+      diffBySourceRow: datasetDiff.rowsBySourceRow,
+      rowNotes,
     });
-  }, [quarantinedRows, reasonFilter, search]);
+  }, [quarantinedRows, reasonFilter, filterState, search, datasetDiff.rowsBySourceRow, rowNotes]);
 
   const visibleCleaned = useMemo(
-    () => cleanedRows.filter((r) => filterBySearch(r.cleanedValues, String(r.sourceRow))),
-    [cleanedRows, search]
+    () =>
+      filterGridRows(cleanedRows, {
+        state: filterState,
+        search,
+        getSourceRow: (r) => r.sourceRow,
+        getCellValue: (r, col) => r.cleanedValues[col] ?? '',
+        getSearchExtra: (r) =>
+          `${r.sourceRow} ${Object.values(r.cleanedValues).join(' ')} ${rowNotes[r.sourceRow] ?? ''}`,
+        diffBySourceRow: datasetDiff.rowsBySourceRow,
+        rowNotes,
+      }),
+    [cleanedRows, filterState, search, datasetDiff.rowsBySourceRow, rowNotes]
   );
 
   const visibleExcluded = useMemo(
     () =>
-      excludedRows.filter((r) =>
-        filterBySearch(r.originalValues, `${r.sourceRow} ${r.reasonCodes.join(' ')} ${r.humanDecision?.note || ''}`)
-      ),
-    [excludedRows, search]
+      filterGridRows(excludedRows, {
+        state: filterState,
+        search,
+        getSourceRow: (r) => r.sourceRow,
+        getCellValue: (r, col) => r.originalValues[col] ?? '',
+        getSearchExtra: (r) =>
+          `${r.sourceRow} ${r.reasonCodes.join(' ')} ${r.humanDecision?.note || ''} ${Object.values(r.originalValues).join(' ')} ${rowNotes[r.sourceRow] ?? ''}`,
+        diffBySourceRow: datasetDiff.rowsBySourceRow,
+        rowNotes,
+      }),
+    [excludedRows, filterState, search, datasetDiff.rowsBySourceRow, rowNotes]
   );
 
   const visibleOriginal = useMemo(
-    () => dataset.rows.filter((r) => filterBySearch(r.values, String(r.sourceRow))),
-    [dataset.rows, search]
+    () =>
+      filterGridRows(dataset.rows, {
+        state: filterState,
+        search,
+        getSourceRow: (r) => r.sourceRow,
+        getCellValue: (r, col) => r.values[col] ?? '',
+        getSearchExtra: (r) =>
+          `${r.sourceRow} ${Object.values(r.values).join(' ')} ${rowNotes[r.sourceRow] ?? ''}`,
+        diffBySourceRow: datasetDiff.rowsBySourceRow,
+        rowNotes,
+      }),
+    [dataset.rows, filterState, search, datasetDiff.rowsBySourceRow, rowNotes]
   );
 
   const getQuarantinedSortValue = useCallback((row: ProcessedRow, key: string) => {
@@ -196,14 +404,12 @@ export function DataTablesView({
       if (key === '__row') return row.sourceRow;
       if (key === '__status') {
         if (row.status === 'approved_override') return 'Kept (warning confirmed)';
-        const fixed = dataset.headers.filter(
-          (h) => (row.originalValues[h] ?? '') !== (row.cleanedValues[h] ?? '')
-        ).length;
+        const fixed = datasetDiff.rowsBySourceRow[row.sourceRow]?.totalChangedCells ?? 0;
         return fixed > 0 ? `Cleaned (${fixed} fixed)` : 'Clean';
       }
       return row.cleanedValues[key] ?? '';
     },
-    [dataset.headers]
+    [datasetDiff.rowsBySourceRow]
   );
 
   const getExcludedSortValue = useCallback((row: ProcessedRow, key: string) => {
@@ -219,23 +425,110 @@ export function DataTablesView({
 
   const quarantinedSort = usePagedSort(visibleQuarantined, {
     getSortValue: getQuarantinedSortValue,
-    resetKey: `${dataset.id}|${search}|${reasonFilter}`,
+    resetKey: `${dataset.id}|${search}|${reasonFilter}|${filterKey}`,
   });
 
   const cleanedSort = usePagedSort(visibleCleaned, {
     getSortValue: getCleanedSortValue,
-    resetKey: `${dataset.id}|${search}`,
+    resetKey: `${dataset.id}|${search}|${filterKey}`,
   });
 
   const excludedSort = usePagedSort(visibleExcluded, {
     getSortValue: getExcludedSortValue,
-    resetKey: `${dataset.id}|${search}`,
+    resetKey: `${dataset.id}|${search}|${filterKey}`,
   });
 
   const originalSort = usePagedSort(visibleOriginal, {
     getSortValue: getOriginalSortValue,
-    resetKey: `${dataset.id}|${search}`,
+    resetKey: `${dataset.id}|${search}|${filterKey}`,
   });
+
+  const selectedSet = useMemo(
+    () => new Set(selectedRowsByTab[subTab]),
+    [selectedRowsByTab, subTab]
+  );
+
+  const toggleSelectRow = useCallback((tab: TableSubTab, sourceRow: number) => {
+    setSelectedRowsByTab((prev) => {
+      const current = new Set(prev[tab]);
+      if (current.has(sourceRow)) current.delete(sourceRow);
+      else current.add(sourceRow);
+      return { ...prev, [tab]: Array.from(current) };
+    });
+  }, []);
+
+  const toggleSelectAllOnPage = useCallback((tab: TableSubTab, pageSourceRows: number[]) => {
+    setSelectedRowsByTab((prev) => {
+      const current = new Set(prev[tab]);
+      const allSelected = pageSourceRows.length > 0 && pageSourceRows.every((n) => current.has(n));
+      if (allSelected) {
+        pageSourceRows.forEach((n) => current.delete(n));
+      } else {
+        pageSourceRows.forEach((n) => current.add(n));
+      }
+      return { ...prev, [tab]: Array.from(current) };
+    });
+  }, []);
+
+  const handleCopySelected = useCallback(
+    async (format: SelectionFormat) => {
+      const exportCols = visibleHeaders.length > 0 ? visibleHeaders : dataset.headers;
+      let text = '';
+      let count = 0;
+
+      if (subTab === 'original') {
+        const picked = selectedSet.size > 0
+          ? visibleOriginal.filter((r) => selectedSet.has(r.sourceRow))
+          : originalSort.pagedItems;
+        count = picked.length;
+        text = serializeSelection(picked, exportCols, format, (r, col) => r.values[col] ?? '');
+      } else if (subTab === 'quarantined') {
+        const picked = selectedSet.size > 0
+          ? visibleQuarantined.filter((r) => selectedSet.has(r.sourceRow))
+          : quarantinedSort.pagedItems;
+        count = picked.length;
+        text = serializeSelection(picked, exportCols, format, (r, col) => r.cleanedValues[col] ?? '');
+      } else if (subTab === 'cleaned') {
+        const picked = selectedSet.size > 0
+          ? visibleCleaned.filter((r) => selectedSet.has(r.sourceRow))
+          : cleanedSort.pagedItems;
+        count = picked.length;
+        text = serializeSelection(picked, exportCols, format, (r, col) => r.cleanedValues[col] ?? '');
+      } else {
+        const picked = selectedSet.size > 0
+          ? visibleExcluded.filter((r) => selectedSet.has(r.sourceRow))
+          : excludedSort.pagedItems;
+        count = picked.length;
+        text = serializeSelection(picked, exportCols, format, (r, col) => r.originalValues[col] ?? '');
+      }
+
+      if (count === 0) {
+        setCopyFeedback('No rows to copy');
+        return;
+      }
+
+      const ok = await copyTextToClipboard(text);
+      setCopyFeedback(
+        ok
+          ? `Copied ${count} row${count === 1 ? '' : 's'} (${format.toUpperCase()})`
+          : 'Clipboard unavailable'
+      );
+    },
+    [
+      subTab,
+      visibleHeaders,
+      dataset.headers,
+      selectedSet,
+      visibleOriginal,
+      originalSort.pagedItems,
+      visibleQuarantined,
+      quarantinedSort.pagedItems,
+      visibleCleaned,
+      cleanedSort.pagedItems,
+      visibleExcluded,
+      excludedSort.pagedItems,
+    ]
+  );
 
   const startEdit = (row: ProcessedRow) => {
     setActionRowNoteId(null);
@@ -346,70 +639,246 @@ export function DataTablesView({
         </span>
       </div>
 
-      {/* Sub-navigation Segmented Tabs + Search Bar */}
-      <div className="glass-panel rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { id: 'quarantined', label: 'Quarantine', count: quarantinedRows.length },
-              { id: 'cleaned', label: 'Cleaned', count: cleanedRows.length },
-              { id: 'excluded', label: 'Excluded', count: excludedRows.length },
-              { id: 'original', label: 'Original', count: dataset.rows.length },
-            ] as const
-          ).map((tab) => {
-            const active = subTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setSubTab(tab.id)}
-                className={`g-hover-ring g-hover-ring-sm inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition-all cursor-pointer whitespace-nowrap tabular-nums ${
-                  active
-                    ? tab.id === 'quarantined' && tab.count > 0
-                      ? 'bg-[#EA4335] text-white'
-                      : 'bg-[#1a73e8] text-white dark:bg-[#4285F4]'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-white/10'
-                }`}
-              >
-                <span>{tab.label}</span>
-                <span className="font-mono text-xs opacity-90">{tab.count}</span>
-              </button>
-            );
-          })}
-        </div>
+      {/* Sub-navigation Segmented Tabs + Search Bar + Interactive Grid Toolbar */}
+      <div className="glass-panel rounded-2xl p-3 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'quarantined', label: 'Quarantine', count: quarantinedRows.length },
+                { id: 'cleaned', label: 'Cleaned', count: cleanedRows.length },
+                { id: 'excluded', label: 'Excluded', count: excludedRows.length },
+                { id: 'original', label: 'Original', count: dataset.rows.length },
+              ] as const
+            ).map((tab) => {
+              const active = subTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setSubTab(tab.id)}
+                  className={`g-hover-ring g-hover-ring-sm inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition-all cursor-pointer whitespace-nowrap tabular-nums ${
+                    active
+                      ? tab.id === 'quarantined' && tab.count > 0
+                        ? 'bg-[#EA4335] text-white'
+                        : 'bg-[#1a73e8] text-white dark:bg-[#4285F4]'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-white/10'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span className="font-mono text-xs opacity-90">{tab.count}</span>
+                </button>
+              );
+            })}
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-none justify-end">
-          {subTab === 'quarantined' && allReasonCodes.length > 0 && (
-            <select
-              aria-label="Filter quarantine by reason code"
-              value={reasonFilter}
-              onChange={(e) => setReasonFilter(e.target.value)}
-              className="glass-subtle rounded-xl px-3 py-2 text-xs font-semibold text-slate-900 dark:text-white"
-            >
-              <option value="ALL" className="bg-white dark:bg-slate-900">
-                All reason codes
-              </option>
-              {allReasonCodes.map((code) => (
-                <option key={code} value={code} className="bg-white dark:bg-slate-900">
-                  {ISSUE_CODE_LABEL[code] || code}
+          <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-none justify-end">
+            {subTab === 'quarantined' && allReasonCodes.length > 0 && (
+              <select
+                aria-label="Filter quarantine by reason code"
+                value={reasonFilter}
+                onChange={(e) => setReasonFilter(e.target.value)}
+                className="glass-subtle rounded-xl px-3 py-2 text-xs font-semibold text-slate-900 dark:text-white"
+              >
+                <option value="ALL" className="bg-white dark:bg-slate-900">
+                  All reason codes
                 </option>
-              ))}
-            </select>
-          )}
-          <div className="relative min-w-[200px] flex-1 sm:flex-none">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-500"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search rows…"
-              className="glass-subtle w-full rounded-xl pl-9 pr-3 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-2 focus:outline-teal-500"
-            />
+                {allReasonCodes.map((code) => (
+                  <option key={code} value={code} className="bg-white dark:bg-slate-900">
+                    {ISSUE_CODE_LABEL[code] || code}
+                  </option>
+                ))}
+              </select>
+            )}
+            <div className="relative min-w-[200px] flex-1 sm:flex-none">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-500"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search rows…"
+                className="glass-subtle w-full rounded-xl pl-9 pr-3 py-2 text-sm text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-2 focus:outline-teal-500"
+              />
+            </div>
           </div>
         </div>
+
+        {/* Interactive Grid Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border pt-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Column visibility toggle popover */}
+            <div ref={columnsMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setColumnsMenuOpen((prev) => !prev)}
+                aria-expanded={columnsMenuOpen}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-text hover:bg-surface-raised cursor-pointer"
+              >
+                <Columns3 className="h-3.5 w-3.5 text-text-muted" aria-hidden="true" />
+                <span>
+                  Columns ({visibleHeaders.length}/{dataset.headers.length})
+                </span>
+              </button>
+              {columnsMenuOpen && (
+                <div
+                  role="dialog"
+                  aria-label="Toggle visible columns"
+                  className="absolute left-0 top-full mt-1.5 z-50 w-60 rounded-2xl border border-border bg-surface-raised p-3 shadow-lg space-y-2"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-text">Visible columns</span>
+                    <button
+                      type="button"
+                      onClick={onShowAllColumns}
+                      className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                    >
+                      Show All
+                    </button>
+                  </div>
+                  <div className="max-h-56 overflow-y-auto space-y-1">
+                    {dataset.headers.map((col) => {
+                      const isVisible = !hiddenSet.has(col);
+                      return (
+                        <label
+                          key={col}
+                          className="flex items-center gap-2 rounded-lg px-2 py-1 text-xs text-text hover:bg-surface cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isVisible}
+                            disabled={isVisible && visibleHeaders.length === 1}
+                            onChange={() => onToggleColumnVisibility(col)}
+                            className="rounded border-border accent-primary"
+                          />
+                          <span className="font-mono truncate">{col}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Row Density selector */}
+            <div
+              role="group"
+              aria-label="Row density"
+              className="inline-flex items-center rounded-xl border border-border bg-surface p-0.5 text-[11px] font-semibold"
+            >
+              {(['compact', 'comfortable', 'spacious'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => onChangeRowDensity(mode)}
+                  aria-pressed={rowDensity === mode}
+                  className={`rounded-lg px-2.5 py-1 capitalize transition-colors cursor-pointer ${
+                    rowDensity === mode
+                      ? 'bg-primary text-on-primary'
+                      : 'text-text-muted hover:text-text'
+                  }`}
+                >
+                  {mode}
+                </button>
+              ))}
+            </div>
+
+            {/* Changed Cells Only filter toggle */}
+            <button
+              type="button"
+              onClick={() =>
+                setFilterState((prev) => ({ ...prev, changedOnly: !prev.changedOnly }))
+              }
+              aria-pressed={filterState.changedOnly}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                filterState.changedOnly
+                  ? 'border-primary bg-primary text-on-primary'
+                  : 'border-border bg-surface text-text-muted hover:text-text'
+              }`}
+            >
+              <GitCompareArrows className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Changed only</span>
+            </button>
+
+            {/* Has Note filter toggle */}
+            <button
+              type="button"
+              onClick={() =>
+                setFilterState((prev) => ({ ...prev, hasNoteOnly: !prev.hasNoteOnly }))
+              }
+              aria-pressed={filterState.hasNoteOnly}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                filterState.hasNoteOnly
+                  ? 'border-attention bg-attention/15 text-attention'
+                  : 'border-border bg-surface text-text-muted hover:text-text'
+              }`}
+            >
+              <StickyNote className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Has note</span>
+            </button>
+          </div>
+
+          {/* Copy Selected (TSV / CSV) actions */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {copyFeedback && (
+              <span
+                role="status"
+                aria-live="polite"
+                className="text-xs font-semibold text-success mr-1"
+              >
+                {copyFeedback}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleCopySelected('tsv')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-text hover:bg-surface-raised cursor-pointer whitespace-nowrap"
+            >
+              <Copy className="h-3.5 w-3.5 text-text-muted" aria-hidden="true" />
+              <span>
+                Copy {selectedSet.size > 0 ? `(${selectedSet.size})` : 'page'} TSV
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopySelected('csv')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-text hover:bg-surface-raised cursor-pointer whitespace-nowrap"
+            >
+              <span>CSV</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Removable active filter chips */}
+        {activeFilterChips.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            {activeFilterChips.map((chip) => (
+              <span
+                key={chip.id}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-2.5 py-1 text-[11px] font-semibold text-text"
+              >
+                <span>{chip.label}</span>
+                <button
+                  type="button"
+                  onClick={() => setFilterState((prev) => removeFilterChip(prev, chip))}
+                  aria-label={`Remove filter ${chip.label}`}
+                  className="rounded hover:bg-primary/20 p-0.5 cursor-pointer"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </span>
+            ))}
+            <button
+              type="button"
+              onClick={() => setFilterState(createEmptyGridFilterState())}
+              className="text-[11px] font-semibold text-text-muted hover:text-text underline-offset-2 hover:underline px-1 cursor-pointer"
+            >
+              Clear all
+            </button>
+          </div>
+        )}
       </div>
 
       {/* QUARANTINE TABLE WITH INLINE HUMAN-IN-THE-LOOP REVIEW */}
@@ -519,14 +988,36 @@ export function DataTablesView({
                 <table className="w-full text-left border-collapse text-sm">
                   <thead>
                     <tr className="text-white text-xs font-semibold">
-                      <SortableTh
-                        label="Row"
-                        sortKey="__row"
-                        ariaSort={quarantinedSort.getAriaSort('__row')}
-                        onSort={quarantinedSort.toggleSort}
-                        className="sticky top-0 left-0 z-30 bg-slate-950 dark:bg-slate-900 border-r border-white/10 py-3.5 px-4 whitespace-nowrap"
-                      />
-                      {dataset.headers.map((h) => (
+                      <th
+                        scope="col"
+                        className="sticky top-0 left-0 z-30 bg-slate-950 dark:bg-slate-900 border-r border-white/10 py-3 px-3 whitespace-nowrap"
+                      >
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all visible quarantine rows on this page"
+                            checked={
+                              quarantinedSort.pagedItems.length > 0 &&
+                              quarantinedSort.pagedItems.every((r) => selectedSet.has(r.sourceRow))
+                            }
+                            onChange={() =>
+                              toggleSelectAllOnPage(
+                                'quarantined',
+                                quarantinedSort.pagedItems.map((r) => r.sourceRow)
+                              )
+                            }
+                            className="accent-primary cursor-pointer"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => quarantinedSort.toggleSort('__row')}
+                            className="inline-flex items-center gap-1 cursor-pointer hover:text-white/90"
+                          >
+                            Row
+                          </button>
+                        </div>
+                      </th>
+                      {visibleHeaders.map((h) => (
                         <SortableTh
                           key={h}
                           label={h}
@@ -535,6 +1026,12 @@ export function DataTablesView({
                           onSort={quarantinedSort.toggleSort}
                           mono
                           className="sticky top-0 z-20 bg-slate-950 dark:bg-slate-900 py-3.5 px-3 whitespace-nowrap"
+                          filterProps={{
+                            column: h,
+                            dataType: columnFilterTypes[h] ?? 'text',
+                            activeFilter: filterState.columnFilters[h],
+                            onApply: handleApplyColumnFilter,
+                          }}
                         />
                       ))}
                       <SortableTh
@@ -558,12 +1055,30 @@ export function DataTablesView({
                       const notePrompt =
                         actionRowNoteId?.row === row.sourceRow ? actionRowNoteId : null;
                       const keepInfo = evaluateKeepEligibility(row);
+                      const rowDiff = datasetDiff.rowsBySourceRow[row.sourceRow];
                       return (
                         <tr key={row.sourceRow} className="align-top">
-                          <td className="sticky left-0 z-10 bg-surface-raised border-r border-border py-3.5 px-4 font-mono font-semibold text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap">
-                            #{row.sourceRow}
+                          <td
+                            className={`sticky left-0 z-10 bg-surface-raised border-r border-border ${rowNumPad} font-mono font-semibold text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap`}
+                          >
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                aria-label={`Select row ${row.sourceRow}`}
+                                checked={selectedSet.has(row.sourceRow)}
+                                onChange={() => toggleSelectRow('quarantined', row.sourceRow)}
+                                className="accent-primary cursor-pointer"
+                              />
+                              <span>#{row.sourceRow}</span>
+                              <RowNotePopover
+                                sourceRow={row.sourceRow}
+                                note={rowNotes[row.sourceRow] ?? ''}
+                                onSave={onSaveRowNote}
+                                onDelete={onDeleteRowNote}
+                              />
+                            </div>
                           </td>
-                        {dataset.headers.map((h) => {
+                        {visibleHeaders.map((h) => {
                           const cellIssues = row.issues.filter((i) => i.column === h);
                           const hasInvalid = cellIssues.some((i) => i.severity === 'invalid');
                           const hasWarn = cellIssues.some((i) => i.severity === 'warning');
@@ -636,22 +1151,42 @@ export function DataTablesView({
                             );
                           }
 
+                          const cellDiff = rowDiff?.cells[h];
+                          const isModified = cellDiff && cellDiff.status !== 'unchanged';
                           return (
                             <td
                               key={h}
-                              title={cellIssues.map((i) => i.message).join(' | ') || undefined}
-                              className={`py-3.5 px-3 font-mono text-xs whitespace-nowrap ${
+                              title={
+                                [
+                                  isModified ? `${cellDiff.before || '(empty)'} → ${cellDiff.after || '(empty)'}` : '',
+                                  ...cellIssues.map((i) => i.message),
+                                ]
+                                  .filter(Boolean)
+                                  .join(' | ') || undefined
+                              }
+                              onClick={() => {
+                                if (!isEditing && isModified) setDiffDrawerRow(row);
+                              }}
+                              className={`group relative ${cellPad} font-mono text-xs whitespace-nowrap ${
                                 hasInvalid
                                   ? 'bg-rose-500/14 text-rose-900 dark:text-rose-200 font-semibold'
                                   : hasWarn
                                   ? 'bg-amber-500/14 text-amber-900 dark:text-amber-200 font-semibold'
+                                  : isModified
+                                  ? DIFF_CELL_CLASS[cellDiff.status]
                                   : 'text-slate-900 dark:text-slate-100'
-                              }`}
+                              } ${isModified ? 'cursor-pointer' : ''}`}
                             >
                               {val === '' ? (
                                 <span className="italic opacity-80">(missing)</span>
                               ) : (
                                 val
+                              )}
+                              {isModified && (
+                                <span className="pointer-events-none hidden group-hover:block absolute left-2 bottom-full mb-1 z-30 rounded-lg border border-border bg-surface-raised px-2 py-1 text-[11px] font-mono text-text shadow-md whitespace-nowrap">
+                                  <span className="text-text-muted">{cellDiff.before || '∅'}</span> →{' '}
+                                  <span className="text-primary font-semibold">{cellDiff.after || '∅'}</span>
+                                </span>
                               )}
                               {cellIssues.length > 0 && (
                                 <span className="block font-sans text-[11px] font-medium opacity-90 mt-0.5 max-w-[200px] truncate">
@@ -822,6 +1357,15 @@ export function DataTablesView({
                                 </button>
                                 <button
                                   type="button"
+                                  onClick={() => setDiffDrawerRow(row)}
+                                  aria-label={`Compare raw and cleaned values for row ${row.sourceRow}`}
+                                  title="Compare before vs after"
+                                  className="rounded-lg p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-900/10 dark:hover:bg-white/10 cursor-pointer"
+                                >
+                                  <GitCompareArrows className="h-4 w-4" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => onInspectLineage(row)}
                                   aria-label={`Inspect lineage for row ${row.sourceRow}`}
                                   className="rounded-lg p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-900/10 dark:hover:bg-white/10 cursor-pointer"
@@ -877,14 +1421,36 @@ export function DataTablesView({
                 <table className="w-full text-left border-collapse text-sm">
                   <thead>
                     <tr className="text-white text-xs font-semibold">
-                      <SortableTh
-                        label="Source row"
-                        sortKey="__row"
-                        ariaSort={cleanedSort.getAriaSort('__row')}
-                        onSort={cleanedSort.toggleSort}
-                        className="sticky top-0 left-0 z-30 bg-slate-950 dark:bg-slate-900 border-r border-white/10 py-3.5 px-4 whitespace-nowrap"
-                      />
-                      {dataset.headers.map((h) => (
+                      <th
+                        scope="col"
+                        className="sticky top-0 left-0 z-30 bg-slate-950 dark:bg-slate-900 border-r border-white/10 py-3 px-3 whitespace-nowrap"
+                      >
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all visible cleaned rows on this page"
+                            checked={
+                              cleanedSort.pagedItems.length > 0 &&
+                              cleanedSort.pagedItems.every((r) => selectedSet.has(r.sourceRow))
+                            }
+                            onChange={() =>
+                              toggleSelectAllOnPage(
+                                'cleaned',
+                                cleanedSort.pagedItems.map((r) => r.sourceRow)
+                              )
+                            }
+                            className="accent-primary cursor-pointer"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => cleanedSort.toggleSort('__row')}
+                            className="inline-flex items-center gap-1 cursor-pointer hover:text-white/90"
+                          >
+                            Source row
+                          </button>
+                        </div>
+                      </th>
+                      {visibleHeaders.map((h) => (
                         <SortableTh
                           key={h}
                           label={h}
@@ -893,6 +1459,12 @@ export function DataTablesView({
                           onSort={cleanedSort.toggleSort}
                           mono
                           className="sticky top-0 z-20 bg-slate-950 dark:bg-slate-900 py-3.5 px-3 whitespace-nowrap"
+                          filterProps={{
+                            column: h,
+                            dataType: columnFilterTypes[h] ?? 'text',
+                            activeFilter: filterState.columnFilters[h],
+                            onApply: handleApplyColumnFilter,
+                          }}
                         />
                       ))}
                       <SortableTh
@@ -906,37 +1478,72 @@ export function DataTablesView({
                         scope="col"
                         className="sticky top-0 z-20 bg-slate-950 dark:bg-slate-900 py-3.5 px-4 text-right whitespace-nowrap"
                       >
-                        Lineage
+                        Actions
                       </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-900/8 dark:divide-white/8">
                     {cleanedSort.pagedItems.map((row) => {
-                      const changedCols = dataset.headers.filter(
-                        (h) => (row.originalValues[h] ?? '') !== (row.cleanedValues[h] ?? '')
-                      );
+                      const rowDiff = datasetDiff.rowsBySourceRow[row.sourceRow];
+                      const changedCount = rowDiff?.totalChangedCells ?? 0;
                       return (
                         <tr key={row.sourceRow} className="hover:bg-white/35 dark:hover:bg-white/5">
-                          <td className="sticky left-0 z-10 bg-surface-raised border-r border-border py-3 px-4 font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300">
-                            #{row.sourceRow}
+                          <td
+                            className={`sticky left-0 z-10 bg-surface-raised border-r border-border ${rowNumPad} font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap`}
+                          >
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                aria-label={`Select row ${row.sourceRow}`}
+                                checked={selectedSet.has(row.sourceRow)}
+                                onChange={() => toggleSelectRow('cleaned', row.sourceRow)}
+                                className="accent-primary cursor-pointer"
+                              />
+                              <span>#{row.sourceRow}</span>
+                              <RowNotePopover
+                                sourceRow={row.sourceRow}
+                                note={rowNotes[row.sourceRow] ?? ''}
+                                onSave={onSaveRowNote}
+                                onDelete={onDeleteRowNote}
+                              />
+                            </div>
                           </td>
-                        {dataset.headers.map((h) => {
-                          const wasChanged = changedCols.includes(h);
+                        {visibleHeaders.map((h) => {
+                          const cellDiff = rowDiff?.cells[h];
+                          const status = cellDiff?.status ?? 'unchanged';
+                          const isChanged = status !== 'unchanged';
                           return (
                             <td
                               key={h}
                               title={
-                                wasChanged
-                                  ? `Was: "${row.originalValues[h] || '(empty)'}"`
+                                isChanged
+                                  ? `${cellDiff.before || '(empty)'} → ${cellDiff.after || '(empty)'}`
                                   : undefined
                               }
-                              className={`py-3 px-3 font-mono text-xs whitespace-nowrap ${
-                                wasChanged
-                                  ? 'bg-teal-500/12 text-teal-900 dark:text-teal-200 font-semibold'
-                                  : 'text-slate-900 dark:text-slate-100'
-                              }`}
+                              className={`group relative ${cellPad} font-mono text-xs whitespace-nowrap ${DIFF_CELL_CLASS[status]}`}
                             >
-                              {row.cleanedValues[h] === '' ? (
+                              {isChanged ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setDiffDrawerRow(row)}
+                                  className="inline-flex items-center gap-1 rounded-sm text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-focus-ring"
+                                >
+                                  <span>
+                                    {row.cleanedValues[h] === '' ? (
+                                      <span className="italic opacity-60">(empty)</span>
+                                    ) : (
+                                      row.cleanedValues[h]
+                                    )}
+                                  </span>
+                                  <span className="pointer-events-none hidden group-hover:block group-focus-within:block absolute left-2 bottom-full mb-1 z-30 rounded-lg border border-border bg-surface-raised px-2 py-1 text-[11px] font-mono text-text shadow-md whitespace-nowrap">
+                                    <span className="text-text-muted">{cellDiff.before || '∅'}</span>{' '}
+                                    →{' '}
+                                    <span className="text-primary font-semibold">
+                                      {cellDiff.after || '∅'}
+                                    </span>
+                                  </span>
+                                </button>
+                              ) : row.cleanedValues[h] === '' ? (
                                 <span className="italic opacity-60">(empty)</span>
                               ) : (
                                 row.cleanedValues[h]
@@ -944,20 +1551,20 @@ export function DataTablesView({
                             </td>
                           );
                         })}
-                        <td className="py-3 px-3 text-xs font-semibold whitespace-nowrap">
+                        <td className={`${cellPad} text-xs font-semibold whitespace-nowrap`}>
                           {row.status === 'approved_override' ? (
                             <span className="text-amber-700 dark:text-amber-300">
                               Kept (warning confirmed)
                             </span>
-                          ) : changedCols.length > 0 ? (
+                          ) : changedCount > 0 ? (
                             <span className="text-emerald-700 dark:text-emerald-300">
-                              Cleaned ({changedCols.length} fixed)
+                              Cleaned ({changedCount} fixed)
                             </span>
                           ) : (
                             <span className="text-slate-600 dark:text-slate-400">Clean</span>
                           )}
                         </td>
-                        <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <td className={`${cellPad} text-right whitespace-nowrap`}>
                           <div className="inline-flex items-center gap-3">
                             {row.humanDecision && (
                               <button
@@ -969,6 +1576,14 @@ export function DataTablesView({
                                 Restore
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => setDiffDrawerRow(row)}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline cursor-pointer whitespace-nowrap"
+                            >
+                              <GitCompareArrows className="h-3.5 w-3.5" aria-hidden="true" />
+                              Diff
+                            </button>
                             <button
                               type="button"
                               onClick={() => onInspectLineage(row)}
@@ -1020,14 +1635,36 @@ export function DataTablesView({
                 <table className="w-full text-left border-collapse text-sm">
                   <thead>
                     <tr className="text-white text-xs font-semibold">
-                      <SortableTh
-                        label="Source row"
-                        sortKey="__row"
-                        ariaSort={excludedSort.getAriaSort('__row')}
-                        onSort={excludedSort.toggleSort}
-                        className="sticky top-0 left-0 z-30 bg-slate-950 dark:bg-slate-900 border-r border-white/10 py-3.5 px-4 whitespace-nowrap"
-                      />
-                      {dataset.headers.map((h) => (
+                      <th
+                        scope="col"
+                        className="sticky top-0 left-0 z-30 bg-slate-950 dark:bg-slate-900 border-r border-white/10 py-3 px-3 whitespace-nowrap"
+                      >
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            aria-label="Select all visible excluded rows on this page"
+                            checked={
+                              excludedSort.pagedItems.length > 0 &&
+                              excludedSort.pagedItems.every((r) => selectedSet.has(r.sourceRow))
+                            }
+                            onChange={() =>
+                              toggleSelectAllOnPage(
+                                'excluded',
+                                excludedSort.pagedItems.map((r) => r.sourceRow)
+                              )
+                            }
+                            className="accent-primary cursor-pointer"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => excludedSort.toggleSort('__row')}
+                            className="inline-flex items-center gap-1 cursor-pointer hover:text-white/90"
+                          >
+                            Source row
+                          </button>
+                        </div>
+                      </th>
+                      {visibleHeaders.map((h) => (
                         <SortableTh
                           key={h}
                           label={h}
@@ -1036,6 +1673,12 @@ export function DataTablesView({
                           onSort={excludedSort.toggleSort}
                           mono
                           className="sticky top-0 z-20 bg-slate-950 dark:bg-slate-900 py-3.5 px-3 whitespace-nowrap"
+                          filterProps={{
+                            column: h,
+                            dataType: columnFilterTypes[h] ?? 'text',
+                            activeFilter: filterState.columnFilters[h],
+                            onApply: handleApplyColumnFilter,
+                          }}
                         />
                       ))}
                       <SortableTh
@@ -1049,25 +1692,36 @@ export function DataTablesView({
                         scope="col"
                         className="sticky top-0 z-20 bg-slate-950 dark:bg-slate-900 py-3.5 px-4 text-right whitespace-nowrap"
                       >
-                        Lineage
+                        Actions
                       </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-900/8 dark:divide-white/8">
                     {excludedSort.pagedItems.map((row) => (
                       <tr key={row.sourceRow} className="opacity-90 hover:opacity-100">
-                        <td className="sticky left-0 z-10 bg-surface-raised border-r border-border py-3 px-4 font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300">
-                          #{row.sourceRow}
+                        <td
+                          className={`sticky left-0 z-10 bg-surface-raised border-r border-border ${rowNumPad} font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              aria-label={`Select row ${row.sourceRow}`}
+                              checked={selectedSet.has(row.sourceRow)}
+                              onChange={() => toggleSelectRow('excluded', row.sourceRow)}
+                              className="accent-primary cursor-pointer"
+                            />
+                            <span>#{row.sourceRow}</span>
+                          </div>
                         </td>
-                      {dataset.headers.map((h) => (
-                        <td key={h} className="py-3 px-3 font-mono text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                      {visibleHeaders.map((h) => (
+                        <td key={h} className={`${cellPad} font-mono text-xs text-slate-700 dark:text-slate-300 whitespace-nowrap`}>
                           {row.originalValues[h] || '—'}
                         </td>
                       ))}
-                      <td className="py-3 px-3 text-xs text-rose-700 dark:text-rose-300">
+                      <td className={`${cellPad} text-xs text-rose-700 dark:text-rose-300`}>
                         {row.humanDecision?.note || row.reasonCodes.join(', ')}
                       </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <td className={`${cellPad} text-right whitespace-nowrap`}>
                         <div className="inline-flex items-center gap-3">
                           <button
                             type="button"
@@ -1076,6 +1730,14 @@ export function DataTablesView({
                           >
                             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                             Restore
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDiffDrawerRow(row)}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline cursor-pointer whitespace-nowrap"
+                          >
+                            <GitCompareArrows className="h-3.5 w-3.5" aria-hidden="true" />
+                            Diff
                           </button>
                           <button
                             type="button"
@@ -1123,14 +1785,36 @@ export function DataTablesView({
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="text-white text-xs font-semibold">
-                  <SortableTh
-                    label="Source row"
-                    sortKey="__row"
-                    ariaSort={originalSort.getAriaSort('__row')}
-                    onSort={originalSort.toggleSort}
-                    className="sticky top-0 left-0 z-30 bg-slate-950 dark:bg-slate-900 border-r border-white/10 py-3.5 px-4 whitespace-nowrap"
-                  />
-                  {dataset.headers.map((h) => (
+                  <th
+                    scope="col"
+                    className="sticky top-0 left-0 z-30 bg-slate-950 dark:bg-slate-900 border-r border-white/10 py-3 px-3 whitespace-nowrap"
+                  >
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all visible original rows on this page"
+                        checked={
+                          originalSort.pagedItems.length > 0 &&
+                          originalSort.pagedItems.every((r) => selectedSet.has(r.sourceRow))
+                        }
+                        onChange={() =>
+                          toggleSelectAllOnPage(
+                            'original',
+                            originalSort.pagedItems.map((r) => r.sourceRow)
+                          )
+                        }
+                        className="accent-primary cursor-pointer"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => originalSort.toggleSort('__row')}
+                        className="inline-flex items-center gap-1 cursor-pointer hover:text-white/90"
+                      >
+                        Source row
+                      </button>
+                    </div>
+                  </th>
+                  {visibleHeaders.map((h) => (
                     <SortableTh
                       key={h}
                       label={h}
@@ -1139,6 +1823,12 @@ export function DataTablesView({
                       onSort={originalSort.toggleSort}
                       mono
                       className="sticky top-0 z-20 bg-slate-950 dark:bg-slate-900 py-3.5 px-3 whitespace-nowrap"
+                      filterProps={{
+                        column: h,
+                        dataType: columnFilterTypes[h] ?? 'text',
+                        activeFilter: filterState.columnFilters[h],
+                        onApply: handleApplyColumnFilter,
+                      }}
                     />
                   ))}
                 </tr>
@@ -1146,11 +1836,22 @@ export function DataTablesView({
               <tbody className="divide-y divide-slate-900/8 dark:divide-white/8">
                 {originalSort.pagedItems.map((r) => (
                   <tr key={r.sourceRow} className="hover:bg-white/30 dark:hover:bg-white/5">
-                    <td className="sticky left-0 z-10 bg-surface-raised border-r border-border py-3 px-4 font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300">
-                      #{r.sourceRow}
+                    <td
+                      className={`sticky left-0 z-10 bg-surface-raised border-r border-border ${rowNumPad} font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select row ${r.sourceRow}`}
+                          checked={selectedSet.has(r.sourceRow)}
+                          onChange={() => toggleSelectRow('original', r.sourceRow)}
+                          className="accent-primary cursor-pointer"
+                        />
+                        <span>#{r.sourceRow}</span>
+                      </div>
                     </td>
-                    {dataset.headers.map((h) => (
-                      <td key={h} className="py-3 px-3 font-mono text-xs text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                    {visibleHeaders.map((h) => (
+                      <td key={h} className={`${cellPad} font-mono text-xs text-slate-900 dark:text-slate-100 whitespace-nowrap`}>
                         {r.values[h] === '' ? (
                           <span className="italic text-amber-700 dark:text-amber-300">(missing)</span>
                         ) : (
@@ -1176,6 +1877,16 @@ export function DataTablesView({
           />
         </section>
       )}
+      {/* Slide-over Row Diff Drawer */}
+      <RowDiffDrawer
+        row={diffDrawerRow}
+        diff={diffDrawerRow ? datasetDiff.rowsBySourceRow[diffDrawerRow.sourceRow] ?? null : null}
+        headers={dataset.headers}
+        note={diffDrawerRow ? rowNotes[diffDrawerRow.sourceRow] ?? '' : ''}
+        onSaveNote={onSaveRowNote}
+        onDeleteNote={onDeleteRowNote}
+        onClose={() => setDiffDrawerRow(null)}
+      />
     </div>
   );
 }
