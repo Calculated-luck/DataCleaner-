@@ -17,13 +17,13 @@ import {
   generateProfilingReport,
   profileDatasetColumns,
   queryDatasetTable,
-  type AiDataInsight,
   type ChartDrillDownToken,
   type CleanedStateComparisonReport,
   type DataDashboardSummary,
+  type DataInsightItem,
   type DataQualityScoreReport,
   type DataScopeView,
-  type DatasetColumnsProfile,
+  type DatasetColumnProfileReport,
   type DatasetComparisonReport,
   type FilterGroup,
   type InteractiveChartsPayload,
@@ -80,8 +80,8 @@ export interface UseDataWorkspaceReturn {
   qualityScore: DataQualityScoreReport | null;
   cleanedComparison: CleanedStateComparisonReport | null;
   chartsPayload: InteractiveChartsPayload | null;
-  columnProfile: DatasetColumnsProfile | null;
-  aiInsights: readonly AiDataInsight[];
+  columnProfile: DatasetColumnProfileReport | null;
+  aiInsights: readonly DataInsightItem[];
   ruleRecommendations: readonly RuleConfig[];
   crossDatasetReport: DatasetComparisonReport | null;
 
@@ -153,8 +153,8 @@ export function useDataWorkspace({
   const [qualityScore, setQualityScore] = useState<DataQualityScoreReport | null>(null);
   const [cleanedComparison, setCleanedComparison] = useState<CleanedStateComparisonReport | null>(null);
   const [chartsPayload, setChartsPayload] = useState<InteractiveChartsPayload | null>(null);
-  const [columnProfile, setColumnProfile] = useState<DatasetColumnsProfile | null>(null);
-  const [aiInsights, setAiInsights] = useState<readonly AiDataInsight[]>([]);
+  const [columnProfile, setColumnProfile] = useState<DatasetColumnProfileReport | null>(null);
+  const [aiInsights, setAiInsights] = useState<readonly DataInsightItem[]>([]);
   const [ruleRecommendations, setRuleRecommendations] = useState<readonly RuleConfig[]>([]);
   const [crossDatasetReport, setCrossDatasetReport] = useState<DatasetComparisonReport | null>(null);
   const [tableResult, setTableResult] = useState<TableQueryResult | null>(null);
@@ -224,15 +224,18 @@ export function useDataWorkspace({
     const loadWorkspaceData = async () => {
       try {
         // 1. Dashboard Summary
-        const dashResp = await dashboardService.getDashboardSummary(datasetRef, {
+        const dashResp = await dashboardService.getDataDashboardSummary(datasetRef, {
           authContext,
           forceRefresh: refreshTrigger > 0,
         });
 
+        const analysisScope: 'current_cleaned' | 'original_preserved' =
+          scopeView === 'quarantined' ? 'current_cleaned' : scopeView;
+
         // 2. Data Quality Score
         const qualityResp = await computeDataQualityScore(datasetRef, {
           authContext,
-          scopeView,
+          scopeView: analysisScope,
           forceRefresh: refreshTrigger > 0,
         });
 
@@ -258,15 +261,13 @@ export function useDataWorkspace({
         // 5. Deep Column Profiling
         const profileResp = await profileDatasetColumns(datasetRef, {
           authContext,
-          scopeView,
-          maxDistinctValues: 50,
+          scopeView: analysisScope,
         });
 
         // 6. Grounded AI Insights
         const insightsResp = await generateAiDataInsights(datasetRef, {
           authContext,
           scopeView,
-          forceRefresh: refreshTrigger > 0,
         });
 
         // 7. Rule Recommendations
@@ -277,7 +278,7 @@ export function useDataWorkspace({
             sha256: dataset.sha256,
           },
           {
-            optOutAiAssistance: true, // safe deterministic heuristic default
+            allowExternalProvider: false,
           }
         );
 
@@ -288,7 +289,7 @@ export function useDataWorkspace({
           if (!chartResp.notModified) setChartsPayload(chartResp);
           setColumnProfile(profileResp);
           setAiInsights(insightsResp.insights);
-          setRuleRecommendations(recResult.recommendations);
+          setRuleRecommendations(recResult.recommendations.map((rec) => rec.ruleDraft));
           setIsLoading(false);
         }
       } catch (err) {
@@ -423,10 +424,19 @@ export function useDataWorkspace({
       setIsExecutingRules(true);
       try {
         // 1. Pre-execution validation
+        const schemaCtx = {
+          schemaVersion: 'v1.0.0',
+          columns: dataset.headers.map((column) => ({
+            column,
+            dataType: schema.find((s) => s.column === column)?.expectedType ?? 'string',
+          })),
+        };
         for (const rule of rulesToApply) {
-          const valRes = validateRuleConfig(rule, dataset.headers);
-          if (!valRes.valid) {
-            throw new Error(`Rule ${rule.id} failed validation: ${valRes.errors.join(', ')}`);
+          const valRes = validateRuleConfig(rule, schemaCtx);
+          if (!valRes.isValid) {
+            throw new Error(
+              `Rule ${rule.ruleId} failed validation: ${valRes.errors.map((e) => e.message).join(', ')}`
+            );
           }
         }
 
@@ -445,8 +455,7 @@ export function useDataWorkspace({
             scope: {
               tenantId: authContext.tenantId,
               datasetId: dataset.id,
-              ownerId: authContext.actorId,
-              roles: ['owner'],
+              schemaVersion: 'v1.0.0',
             },
           }
         );
@@ -471,19 +480,22 @@ export function useDataWorkspace({
     if (!dataset || !currentRun) return false;
     try {
       const undoRes = await historyService.undoRuleRun({
-        runIdToUndo: currentRun.runId,
-        actorId: authContext.actorId,
-        tenantId: authContext.tenantId,
-        ruleSetVersion: 'v1.0.0',
+        runId: currentRun.runId,
+        actor: authContext.actorId,
         reason: 'User triggered compensating undo from UI',
-        preservedChecksumSha256: dataset.sha256,
+        expectedChecksumSha256: dataset.sha256,
+        scope: {
+          tenantId: authContext.tenantId,
+          datasetId: dataset.id,
+          schemaVersion: 'v1.0.0',
+        },
       });
 
       if (undoRes.success) {
         setRefreshTrigger((v) => v + 1);
         return true;
       } else {
-        setError(`Undo rejected: ${undoRes.rejectionReason ?? 'Unknown reason'}`);
+        setError(`Undo rejected: ${undoRes.errorMessage ?? 'Unknown reason'}`);
         return false;
       }
     } catch (err) {
@@ -530,17 +542,17 @@ export function useDataWorkspace({
 
   // Profiling Report Generation
   const createProfilingReport = useCallback(
-    async (title = 'Dataset Profiling Report'): Promise<ProfilingReportArtifact | null> => {
+    async (_title = 'Dataset Profiling Report'): Promise<ProfilingReportArtifact | null> => {
       if (!datasetRef) return null;
       try {
-        const report = await generateProfilingReport(datasetRef, {
+        const result = await generateProfilingReport(datasetRef, {
           authContext,
           scopeView,
-          title,
-          ttlSeconds: 86400, // 24 hours
+          ttlMs: 86400 * 1000, // 24 hours
         });
-        setLatestProfilingReport(report);
-        return report;
+        const primaryArtifact = result.artifacts[0] ?? null;
+        setLatestProfilingReport(primaryArtifact);
+        return primaryArtifact;
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Profiling report generation failed');
         return null;

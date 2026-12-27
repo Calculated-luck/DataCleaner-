@@ -30,7 +30,38 @@ export function SchemaAndComparePanel({
   schemaDrift,
   className = '',
 }: SchemaAndComparePanelProps) {
-  const activeReport = crossDatasetReport ?? cleanedComparison;
+  const isDatasetComparison = Boolean(crossDatasetReport);
+  const summaries = crossDatasetReport
+    ? crossDatasetReport.plainLanguageSummaries
+    : cleanedComparison
+    ? cleanedComparison.summaryStatements.map((s) => s.message)
+    : [];
+
+  const baselineRowCount = crossDatasetReport
+    ? crossDatasetReport.rowReconciliation.baselineRowCount
+    : cleanedComparison?.reconciliation.originalRowCount ?? 0;
+
+  const targetRowCount = crossDatasetReport
+    ? crossDatasetReport.rowReconciliation.targetRowCount
+    : cleanedComparison?.reconciliation.cleanedRowCount ?? 0;
+
+  const quarantinedRowCount = cleanedComparison
+    ? cleanedComparison.reconciliation.quarantinedRowCount
+    : 0;
+
+  const netRowDelta = crossDatasetReport
+    ? crossDatasetReport.rowReconciliation.netRowDelta
+    : cleanedComparison
+    ? cleanedComparison.reconciliation.cleanedRowCount - cleanedComparison.reconciliation.originalRowCount
+    : 0;
+
+  const percentRowDelta = crossDatasetReport
+    ? crossDatasetReport.rowReconciliation.percentRowDelta
+    : cleanedComparison && cleanedComparison.reconciliation.originalRowCount > 0
+    ? (netRowDelta / cleanedComparison.reconciliation.originalRowCount) * 100
+    : 0;
+
+  const hasReport = Boolean(crossDatasetReport || cleanedComparison);
 
   return (
     <section
@@ -45,16 +76,16 @@ export function SchemaAndComparePanel({
             </h2>
             <StatusBadge
               status={
-                schemaDrift?.status === 'matched'
+                schemaDrift?.status === 'match'
                   ? 'success'
-                  : schemaDrift?.status === 'drifted'
+                  : schemaDrift?.status === 'changed'
                   ? 'warning'
                   : 'neutral'
               }
               label={
-                schemaDrift?.status === 'matched'
+                schemaDrift?.status === 'match'
                   ? 'Schema Matched'
-                  : schemaDrift?.status === 'drifted'
+                  : schemaDrift?.status === 'changed'
                   ? 'Drift Detected'
                   : 'Schema Inferred'
               }
@@ -67,14 +98,14 @@ export function SchemaAndComparePanel({
       </div>
 
       {/* 1. Plain Language Reconciliation Summaries */}
-      {activeReport?.plainLanguageSummaries && activeReport.plainLanguageSummaries.length > 0 && (
+      {summaries.length > 0 && (
         <div className="p-4 rounded-2xl bg-teal-50/80 dark:bg-teal-950/40 border border-teal-200/80 dark:border-teal-800/80 space-y-1.5">
           <div className="flex items-center gap-2 text-xs font-bold text-teal-900 dark:text-teal-200 uppercase tracking-wider">
             <Sparkles className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" aria-hidden="true" />
             <span>Reconciliation Takeaways</span>
           </div>
           <ul className="space-y-1 text-xs text-teal-950 dark:text-teal-100 list-disc list-inside">
-            {activeReport.plainLanguageSummaries.map((summary, idx) => (
+            {summaries.map((summary, idx) => (
               <li key={idx}>{summary}</li>
             ))}
           </ul>
@@ -82,12 +113,12 @@ export function SchemaAndComparePanel({
       )}
 
       {/* 2. Row & Column Reconciliation Metrics */}
-      {activeReport && (
+      {hasReport && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1">
             <span className="text-slate-500 font-medium">Baseline Rows</span>
             <p className="text-lg font-bold text-slate-900 dark:text-white tabular-nums">
-              {activeReport.rowReconciliation.baselineRowCount.toLocaleString()}
+              {baselineRowCount.toLocaleString()}
             </p>
             <span className="text-[11px] text-slate-400">Preserved original</span>
           </div>
@@ -95,21 +126,17 @@ export function SchemaAndComparePanel({
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1">
             <span className="text-slate-500 font-medium">Cleaned / Target Rows</span>
             <p className="text-lg font-bold text-slate-900 dark:text-white tabular-nums">
-              {'cleanedCount' in activeReport.rowReconciliation
-                ? (activeReport.rowReconciliation as any).cleanedCount.toLocaleString()
-                : activeReport.rowReconciliation.targetRowCount.toLocaleString()}
+              {targetRowCount.toLocaleString()}
             </p>
             <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
-              Passed all validation rules
+              {isDatasetComparison ? 'Target dataset rows' : 'Passed all validation rules'}
             </span>
           </div>
 
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1">
             <span className="text-slate-500 font-medium">Quarantined Rows</span>
             <p className="text-lg font-bold text-slate-900 dark:text-white tabular-nums">
-              {'quarantinedCount' in activeReport.rowReconciliation
-                ? (activeReport.rowReconciliation as any).quarantinedCount.toLocaleString()
-                : 0}
+              {quarantinedRowCount.toLocaleString()}
             </p>
             <span className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
               Requires review / override
@@ -119,9 +146,8 @@ export function SchemaAndComparePanel({
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1">
             <span className="text-slate-500 font-medium">Net Delta</span>
             <p className="text-lg font-bold text-slate-900 dark:text-white tabular-nums">
-              {activeReport.rowReconciliation.netRowDelta >= 0 ? '+' : ''}
-              {activeReport.rowReconciliation.netRowDelta.toLocaleString()} (
-              {activeReport.rowReconciliation.percentRowDelta.toFixed(1)}%)
+              {netRowDelta >= 0 ? '+' : ''}
+              {netRowDelta.toLocaleString()} ({percentRowDelta.toFixed(1)}%)
             </p>
             <span className="text-[11px] text-slate-400">Total count change</span>
           </div>
@@ -162,13 +188,15 @@ export function SchemaAndComparePanel({
                       </span>
                     </td>
                     <td className="py-2.5 px-3.5 text-slate-600 dark:text-slate-400">
-                      {entry.baselineType ?? '—'}
+                      {entry.previousType ?? entry.previousColumn ?? '—'}
                     </td>
                     <td className="py-2.5 px-3.5 text-slate-900 dark:text-white font-medium">
                       {entry.currentType ?? '—'}
                     </td>
                     <td className="py-2.5 px-3.5 text-slate-500">
-                      {entry.reason ?? '—'}
+                      {entry.previousColumn
+                        ? `Renamed from ${entry.previousColumn}`
+                        : entry.kind.replace(/_/g, ' ')}
                     </td>
                   </tr>
                 ))}
@@ -178,15 +206,15 @@ export function SchemaAndComparePanel({
         </div>
       )}
 
-      {/* 4. Key-Level Diff Summary (if primary keys exist) */}
-      {activeReport?.keyLevelDiff && (
+      {/* 4. Key-Level Diff Summary (if primary keys exist on cross-dataset comparison) */}
+      {crossDatasetReport?.keyLevelDiff && (
         <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
           <div className="flex items-center justify-between">
             <span className="font-bold text-slate-900 dark:text-white">
               Primary Key Level Mutation Analysis
             </span>
             <span className="text-slate-500">
-              Keys: {activeReport.keyLevelDiff.keyColumns.join(', ')}
+              Keys: {crossDatasetReport.keyLevelDiff.keyColumns.join(', ')}
             </span>
           </div>
 
@@ -194,25 +222,25 @@ export function SchemaAndComparePanel({
             <div>
               <span className="text-slate-500 block">Unchanged Keys</span>
               <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                {activeReport.keyLevelDiff.unchangedKeysCount.toLocaleString()}
+                {crossDatasetReport.keyLevelDiff.unchangedKeysCount.toLocaleString()}
               </span>
             </div>
             <div>
               <span className="text-slate-500 block">Mutated Keys</span>
               <span className="font-bold text-amber-600 dark:text-amber-400">
-                {activeReport.keyLevelDiff.mutatedKeysCount.toLocaleString()}
+                {crossDatasetReport.keyLevelDiff.mutatedKeysCount.toLocaleString()}
               </span>
             </div>
             <div>
               <span className="text-slate-500 block">Added Keys</span>
               <span className="font-bold text-teal-600 dark:text-teal-400">
-                {activeReport.keyLevelDiff.addedKeysCount.toLocaleString()}
+                {crossDatasetReport.keyLevelDiff.addedKeysCount.toLocaleString()}
               </span>
             </div>
             <div>
               <span className="text-slate-500 block">Removed Keys</span>
               <span className="font-bold text-rose-600 dark:text-rose-400">
-                {activeReport.keyLevelDiff.removedKeysCount.toLocaleString()}
+                {crossDatasetReport.keyLevelDiff.removedKeysCount.toLocaleString()}
               </span>
             </div>
           </div>

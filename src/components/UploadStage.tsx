@@ -7,8 +7,10 @@ import {
   ClipboardPaste,
   Copy,
   FileSpreadsheet,
+  HardDrive,
   Lock,
   Upload,
+  X,
   XCircle,
 } from 'lucide-react';
 import { SAMPLE_DATASETS, type SampleDatasetDef } from '../data/samples';
@@ -16,10 +18,12 @@ import type { PreservedDataset } from '../types/pipeline';
 import { formatBytes } from '../utils/fileParser';
 import {
   FILE_ACCEPT_ATTRIBUTE,
+  LARGE_FILE_GUIDANCE_BYTES,
   sanitizeFileName,
   validateFileName,
   validateFileSelectionCount,
 } from '../utils/fileValidation';
+import type { PipelineProgressEvent } from '../utils/pipelineWorkerClient';
 
 interface UploadStageProps {
   dataset: PreservedDataset | null;
@@ -30,9 +34,29 @@ interface UploadStageProps {
   onLoadSample: (sample: SampleDatasetDef) => void;
   onProceedToProfile: () => void;
   isProcessing: boolean;
+  progressEvent?: PipelineProgressEvent | null;
+  workerMode?: 'worker' | 'main-thread-fallback';
+  activeUploadSizeBytes?: number | null;
+  onCancelProcessing?: () => void;
   uploadError: string | null;
   onUploadError?: (msg: string | null) => void;
   preservationWarning?: string | null;
+}
+
+const STAGE_LABEL: Record<PipelineProgressEvent['stage'], string> = {
+  validating: 'Validating file',
+  parsing: 'Parsing records',
+  preserving: 'Preserving original',
+  profiling: 'Profiling columns',
+  cleaning: 'Applying cleaning rules',
+  done: 'Complete',
+  cancelled: 'Cancelled',
+  error: 'Error',
+};
+
+function formatElapsed(ms: number): string {
+  if (ms < 1000) return `${Math.max(0, Math.round(ms))} ms`;
+  return `${(ms / 1000).toFixed(1)} s`;
 }
 
 const QUALITY_FAILURES = [
@@ -55,6 +79,10 @@ export function UploadStage({
   onLoadSample,
   onProceedToProfile,
   isProcessing,
+  progressEvent = null,
+  workerMode = 'worker',
+  activeUploadSizeBytes = null,
+  onCancelProcessing,
   uploadError,
   onUploadError,
   preservationWarning,
@@ -65,6 +93,13 @@ export function UploadStage({
   const [pasteText, setPasteText] = useState('');
   const [pasteName, setPasteName] = useState('pasted_dataset.csv');
   const [copiedHash, setCopiedHash] = useState(false);
+
+  const guidanceSizeBytes =
+    activeUploadSizeBytes && activeUploadSizeBytes > LARGE_FILE_GUIDANCE_BYTES
+      ? activeUploadSizeBytes
+      : dataset && dataset.fileSizeBytes > LARGE_FILE_GUIDANCE_BYTES
+        ? dataset.fileSizeBytes
+        : null;
 
   const resetFileInput = () => {
     if (inputRef.current) {
@@ -160,14 +195,17 @@ export function UploadStage({
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-950 dark:text-white tracking-tight">
-                {uploadMode === 'file' ? 'Upload CSV or Excel' : 'Paste raw CSV'}
+                {uploadMode === 'file' ? 'Upload dataset file' : 'Paste raw CSV'}
               </h2>
               <p className="mt-1 text-sm sm:text-[15px] text-slate-600 dark:text-slate-300">
                 {uploadMode === 'file' ? (
                   <>
                     Supports <span className="font-mono font-semibold">.csv</span>,{' '}
-                    <span className="font-mono font-semibold">.xlsx</span>, and{' '}
-                    <span className="font-mono font-semibold">.xls</span> up to 25 MB.
+                    <span className="font-mono font-semibold">.xlsx</span>,{' '}
+                    <span className="font-mono font-semibold">.xls</span>,{' '}
+                    <span className="font-mono font-semibold">.tsv</span>,{' '}
+                    <span className="font-mono font-semibold">.json</span>, and{' '}
+                    <span className="font-mono font-semibold">.ndjson</span> up to 25 MB.
                   </>
                 ) : (
                   'Paste comma-separated rows copied from spreadsheets or portals.'
@@ -219,7 +257,7 @@ export function UploadStage({
                   inputRef.current?.click();
                 }
               }}
-              aria-label="Drop CSV or Excel file here or press Enter to browse"
+              aria-label="Drop CSV, Excel, TSV, JSON, or NDJSON file here or press Enter to browse"
               className={`g-hover-ring flex-1 min-h-[210px] rounded-2xl border-2 border-dashed p-6 flex flex-col items-center justify-center text-center gap-3.5 transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4285F4] ${
                 isDragging
                   ? 'border-[#4285F4] bg-[#4285F4]/12 scale-[1.01]'
@@ -240,10 +278,10 @@ export function UploadStage({
               </div>
               <div>
                 <p className="text-lg font-extrabold text-slate-950 dark:text-white">
-                  {isProcessing ? 'Validating & hashing file…' : 'Drop your dataset here'}
+                  {isProcessing ? 'Processing in background…' : 'Drop your dataset here'}
                 </p>
                 <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-                  or click to choose a file from your device
+                  CSV, XLSX, XLS, TSV, JSON, or NDJSON · up to 25 MB
                 </p>
               </div>
             </div>
@@ -271,6 +309,80 @@ export function UploadStage({
                 <ClipboardPaste className="h-4 w-4" aria-hidden="true" />
                 <span>Load pasted dataset</span>
               </button>
+            </div>
+          )}
+
+          {/* Accessible Live Progress Bar while Web Worker / Fallback is running */}
+          {(isProcessing || progressEvent?.stage === 'cancelled') && progressEvent && (
+            <div
+              aria-live="polite"
+              aria-atomic="false"
+              className="rounded-xl border border-teal-500/35 bg-teal-500/8 dark:bg-teal-400/10 p-4 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-slate-950 dark:text-white truncate">
+                    {STAGE_LABEL[progressEvent.stage]}
+                  </p>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                    {progressEvent.totalRows > 0
+                      ? `${progressEvent.processedRows.toLocaleString()} / ${progressEvent.totalRows.toLocaleString()} rows`
+                      : progressEvent.processedRows > 0
+                        ? `${progressEvent.processedRows.toLocaleString()} rows`
+                        : progressEvent.message || 'Preparing…'}
+                    {' · '}
+                    {formatElapsed(progressEvent.elapsedMs)}
+                    {' · '}
+                    {workerMode === 'worker' ? 'Background worker' : 'Main thread'}
+                  </p>
+                </div>
+                {isProcessing && onCancelProcessing && (
+                  <button
+                    type="button"
+                    onClick={onCancelProcessing}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-900/15 dark:border-white/20 bg-white/80 dark:bg-slate-900/70 hover:bg-rose-50 dark:hover:bg-rose-950/60 hover:text-rose-700 dark:hover:text-rose-300 px-3 py-1.5 text-xs font-bold text-slate-800 dark:text-slate-200 transition-colors cursor-pointer shrink-0"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Cancel</span>
+                  </button>
+                )}
+              </div>
+              <div
+                role="progressbar"
+                aria-label={`${STAGE_LABEL[progressEvent.stage]} progress`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={progressEvent.percent}
+                className="h-2 w-full rounded-full bg-slate-900/10 dark:bg-white/15 overflow-hidden"
+              >
+                <div
+                  className={`h-full rounded-full transition-all duration-200 ${
+                    progressEvent.stage === 'cancelled'
+                      ? 'bg-amber-500'
+                      : 'bg-[#1a73e8] dark:bg-[#8ab4f8]'
+                  }`}
+                  style={{ width: `${Math.max(4, Math.min(100, progressEvent.percent))}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Non-blocking Large-File Guidance Banner (> 10 MB) */}
+          {guidanceSizeBytes !== null && (
+            <div
+              role="note"
+              className="rounded-xl border border-[#1a73e8]/30 bg-[#1a73e8]/8 dark:bg-[#4285F4]/12 px-4 py-3 flex items-start gap-2.5 text-xs sm:text-sm text-slate-800 dark:text-slate-200"
+            >
+              <HardDrive className="h-4 w-4 shrink-0 mt-0.5 text-[#1a73e8] dark:text-[#8ab4f8]" aria-hidden="true" />
+              <div className="space-y-1">
+                <p className="font-bold text-slate-950 dark:text-white">
+                  Large file detected ({formatBytes(guidanceSizeBytes)}) ·{' '}
+                  {workerMode === 'worker' ? 'Web Worker offload active' : 'Main-thread fallback active'}
+                </p>
+                <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                  Parsing and cleaning run locally so your tab stays responsive. Keep only this tab focused, prefer CSV/TSV/NDJSON over multi-sheet Excel for fastest throughput, and use Cancel if you need to switch files.
+                </p>
+              </div>
             </div>
           )}
 

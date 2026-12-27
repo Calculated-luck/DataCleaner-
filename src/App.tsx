@@ -25,7 +25,7 @@ import type {
   WorkspaceTab,
 } from './types/pipeline';
 import { computeDatasetDiff } from './utils/cellDiffEngine';
-import { parseBufferSheet, parseSampleCsv, parseUploadedFile } from './utils/fileParser';
+import { parseBufferSheet, parseSampleCsv } from './utils/fileParser';
 import type { RowDensity } from './utils/gridFilterEngine';
 import { computeSha256FromText } from './utils/hash';
 import {
@@ -45,6 +45,12 @@ import {
   saveRulePreset,
 } from './utils/pipelineEngine';
 import { preserveUploadedFile } from './utils/preserveUploadedFile';
+import { validateUploadedFile } from './utils/fileValidation';
+import {
+  getPipelineWorkerClient,
+  isPipelineCancelledError,
+  type PipelineProgressEvent,
+} from './utils/pipelineWorkerClient';
 import { runStartupReconciliation } from './utils/reconcileStorage';
 import {
   addSnapshot,
@@ -82,10 +88,14 @@ export default function App() {
   const [presets, setPresets] = useState<RuleRecipePreset[]>(() => loadRulePresets());
   const [lineageRow, setLineageRow] = useState<ProcessedRow | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [progressEvent, setProgressEvent] = useState<PipelineProgressEvent | null>(null);
+  const [activeUploadSizeBytes, setActiveUploadSizeBytes] = useState<number | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [preservationWarning, setPreservationWarning] = useState<string | null>(null);
   const [preservedListVersion, setPreservedListVersion] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
+  const activeRunSeqRef = useRef(0);
+  const workerClientRef = useRef(getPipelineWorkerClient());
   const [reviewHistory, setReviewHistory] = useState<
     Array<{
       label: string;
@@ -257,12 +267,72 @@ export default function App() {
     }
   };
 
+  const handleCancelProcessing = useCallback(() => {
+    activeRunSeqRef.current += 1;
+    const cancelled = workerClientRef.current.cancelActiveRun();
+    setIsProcessing(false);
+    setActiveUploadSizeBytes(null);
+    if (!cancelled) {
+      setProgressEvent({
+        runId: `cancel-${Date.now()}`,
+        stage: 'cancelled',
+        percent: 0,
+        processedRows: 0,
+        totalRows: 0,
+        elapsedMs: 0,
+        message: 'Processing cancelled. Previous dataset remains intact.',
+      });
+    }
+    notify('Processing cancelled. Previous dataset remains intact.');
+  }, [notify]);
+
   const handleUploadFile = async (file: File) => {
+    const seq = ++activeRunSeqRef.current;
+    const startedAt = performance.now();
+    const isStale = () => activeRunSeqRef.current !== seq;
+
     setUploadError(null);
     setPreservationWarning(null);
     setIsProcessing(true);
+    setActiveUploadSizeBytes(file.size);
+    setProgressEvent({
+      runId: `upload-${seq}`,
+      stage: 'validating',
+      percent: 5,
+      processedRows: 0,
+      totalRows: 0,
+      elapsedMs: 0,
+      message: `Validating ${file.name}…`,
+    });
+
     try {
-      const parsed = await parseUploadedFile(file);
+      // Short-circuit invalid/oversized files (> 25 MB) before transferring to worker
+      const preflight = await validateUploadedFile(file);
+      if (isStale()) return;
+
+      if (!preflight.outcome.valid || !preflight.buffer) {
+        setUploadError(
+          preflight.outcome.checks
+            .filter((c) => !c.passed)
+            .map((c) => `${c.name}: ${c.detail}`)
+            .join(' · ')
+        );
+        setProgressEvent(null);
+        return;
+      }
+
+      const client = workerClientRef.current;
+      const parsed = await client.parseFileBuffer(
+        preflight.buffer,
+        { name: file.name, size: file.size, type: file.type },
+        {
+          onProgress: (evt) => {
+            if (!isStale()) setProgressEvent(evt);
+          },
+        }
+      );
+      if (isStale()) return;
+
       if (!parsed.validation.valid) {
         setUploadError(
           parsed.validation.checks
@@ -270,10 +340,21 @@ export default function App() {
             .map((c) => `${c.name}: ${c.detail}`)
             .join(' · ')
         );
+        setProgressEvent(null);
         return;
       }
 
       // Preserve the exact original Blob in IndexedDB ONLY after validation passes
+      setProgressEvent({
+        runId: `preserve-${seq}`,
+        stage: 'preserving',
+        percent: 60,
+        processedRows: parsed.rows.length,
+        totalRows: parsed.rows.length,
+        elapsedMs: Math.round(performance.now() - startedAt),
+        message: 'Preserving unaltered original in browser storage…',
+      });
+
       let preserveNote = 'original preserved in browser storage';
       let warningText: string | null = null;
       try {
@@ -283,11 +364,13 @@ export default function App() {
           mimeType: file.type,
           checksumSha256: parsed.sha256,
         });
+        if (isStale()) return;
         setPreservedListVersion((v) => v + 1);
         preserveNote = preserved.deduplicated
           ? 'identical original already preserved (no duplicate copy written)'
           : 'original preserved & checksum-verified in browser storage';
       } catch (err) {
+        if (isStale()) return;
         warningText =
           err instanceof Error
             ? err.message
@@ -296,15 +379,6 @@ export default function App() {
         preserveNote = 'warning: original could not be saved locally';
       }
 
-      if (parsed.workbookBuffer) {
-        workbookBufferRef.current = {
-          buffer: parsed.workbookBuffer,
-          fileName: parsed.fileName,
-          extension: parsed.extension,
-          sizeBytes: parsed.sizeBytes,
-          sha256: parsed.sha256,
-        };
-      }
       const ds: PreservedDataset = {
         id: `ds-${Date.now()}`,
         fileName: parsed.fileName,
@@ -320,24 +394,77 @@ export default function App() {
         validation: parsed.validation,
         sourceKind: 'upload',
       };
-      const inferred = inferSchemaRules(ds.headers, ds.rows);
-      const defaultRules = buildDefaultRuleConfig(inferred);
-      setDataset(ds);
-      setSchema(inferred);
-      setRules(defaultRules);
-      await executePipeline(ds, inferred, defaultRules, {
-        saveSnapshot: true,
-        captureBaseline: true,
-        notifyText: `Uploaded ${ds.fileName} (${ds.rows.length} rows) — ${preserveNote}.`,
+
+      // Profile & execute cleaning rules off the main thread in the Web Worker (or fallback)
+      const workerResult = await client.runPipeline(ds, {
+        onProgress: (evt) => {
+          if (!isStale()) setProgressEvent(evt);
+        },
       });
+      if (isStale()) return;
+
+      // Commit state atomically ONLY after worker completes without cancellation
+      if (parsed.workbookBuffer) {
+        workbookBufferRef.current = {
+          buffer: parsed.workbookBuffer,
+          fileName: parsed.fileName,
+          extension: parsed.extension,
+          sizeBytes: parsed.sizeBytes,
+          sha256: parsed.sha256,
+        };
+      }
+
+      const diff = computeDatasetDiff(ds.rows, workerResult.output.processedRows, ds.headers, {
+        idColumn: workerResult.rules.primaryKeyColumn,
+      });
+      const changedCellCount =
+        diff.totalModifiedCells + diff.totalClearedCells + diff.totalFilledCells;
+      const baseline = createSnapshot({
+        label: `Baseline (${ds.sheetName || ds.fileName})`,
+        rules: workerResult.rules,
+        schema: workerResult.schema,
+        processedRows: workerResult.output.processedRows,
+        auditEvents: workerResult.output.auditEvents,
+        afterProfile: workerResult.output.afterProfile,
+        summary: workerResult.output.summary,
+        changedCellCount,
+        rowNotes: {},
+      });
+
+      setDataset(ds);
+      setSchema(workerResult.schema);
+      setRules(workerResult.rules);
+      setBeforeProfile(workerResult.output.beforeProfile);
+      setAfterProfile(workerResult.output.afterProfile);
+      setProcessedRows(workerResult.output.processedRows);
+      setAuditEvents(workerResult.output.auditEvents);
+      setCurrentRun(workerResult.output.summary);
+      setReviewHistory([]);
+      setSnapshots([baseline]);
+      setRowNotes({});
+      setHiddenColumns([]);
+      setSavedRuns(savePipelineRun(workerResult.output.summary));
+
+      const warnSuffix =
+        parsed.parseWarnings && parsed.parseWarnings.length > 0
+          ? ` (${parsed.parseWarnings.join(' ')})`
+          : '';
+      notify(`Uploaded ${ds.fileName} (${ds.rows.length} rows) — ${preserveNote}.${warnSuffix}`);
     } catch (err) {
+      if (isStale() || isPipelineCancelledError(err)) {
+        return;
+      }
+      setProgressEvent(null);
       setUploadError(
         err instanceof Error
           ? `Could not parse file: ${err.message}`
-          : 'Could not read this file. Please upload a valid CSV, XLSX, or XLS file.'
+          : 'Could not read this file. Please upload a valid CSV, XLSX, XLS, TSV, JSON, or NDJSON file.'
       );
     } finally {
-      setIsProcessing(false);
+      if (!isStale()) {
+        setIsProcessing(false);
+        setActiveUploadSizeBytes(null);
+      }
     }
   };
 
@@ -935,6 +1062,10 @@ export default function App() {
             onLoadSample={handleLoadSample}
             onProceedToProfile={() => setActiveTab('profile')}
             isProcessing={isProcessing}
+            progressEvent={progressEvent}
+            workerMode={workerClientRef.current.executionMode}
+            activeUploadSizeBytes={activeUploadSizeBytes}
+            onCancelProcessing={handleCancelProcessing}
             uploadError={uploadError}
             onUploadError={setUploadError}
             preservationWarning={preservationWarning}

@@ -16,12 +16,12 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
-import type { AiDataInsight } from '../../utils/dataWorkspace';
+import type { DataInsightItem } from '../../utils/dataWorkspace';
 import type { PreviewResult, RuleConfig, SafeExecutionResult } from '../../utils/rulesEngine';
 import { AccessibleModal, StatusBadge } from './WorkspacePrimitives';
 
 export interface RecommendationsAndInsightsPanelProps {
-  insights: readonly AiDataInsight[];
+  insights: readonly DataInsightItem[];
   recommendations: readonly RuleConfig[];
   previewResult: PreviewResult | null;
   isPreviewRunning: boolean;
@@ -44,7 +44,7 @@ export function RecommendationsAndInsightsPanel({
   className = '',
 }: RecommendationsAndInsightsPanelProps) {
   const [selectedRuleIds, setSelectedRuleIds] = useState<string[]>(() =>
-    recommendations.map((r) => r.id)
+    recommendations.map((r) => r.ruleId)
   );
   const [isPreviewModalOpen, setIsPreviewModalOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'recommendations' | 'insights'>('recommendations');
@@ -56,7 +56,7 @@ export function RecommendationsAndInsightsPanel({
     );
   };
 
-  const selectedRules = recommendations.filter((r) => selectedRuleIds.includes(r.id));
+  const selectedRules = recommendations.filter((r) => selectedRuleIds.includes(r.ruleId));
 
   const handleTriggerPreview = async () => {
     if (selectedRules.length === 0) return;
@@ -69,10 +69,10 @@ export function RecommendationsAndInsightsPanel({
   const handleConfirmAndApply = async () => {
     if (selectedRules.length === 0 || !previewResult) return;
     const res = await onApplyRules(selectedRules);
-    if (res && res.success) {
+    if (res && res.status === 'completed') {
       setIsPreviewModalOpen(false);
       setExecutionSuccessNotice(
-        `Successfully applied ${selectedRules.length} rule${selectedRules.length === 1 ? '' : 's'} (${res.summary.cleanedRowCount} cleaned rows, ${res.summary.quarantinedRowCount} quarantined).`
+        `Successfully applied ${selectedRules.length} rule${selectedRules.length === 1 ? '' : 's'} (${res.cleanedRowsCount} cleaned rows, ${res.quarantinedCount} quarantined).`
       );
     }
   };
@@ -166,7 +166,7 @@ export function RecommendationsAndInsightsPanel({
                   setSelectedRuleIds(
                     selectedRuleIds.length === recommendations.length
                       ? []
-                      : recommendations.map((r) => r.id)
+                      : recommendations.map((r) => r.ruleId)
                   )
                 }
                 className="text-xs font-semibold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
@@ -198,11 +198,11 @@ export function RecommendationsAndInsightsPanel({
               </div>
             ) : (
               recommendations.map((rule) => {
-                const isSelected = selectedRuleIds.includes(rule.id);
+                const isSelected = selectedRuleIds.includes(rule.ruleId);
                 return (
                   <div
-                    key={rule.id}
-                    onClick={() => toggleSelectRule(rule.id)}
+                    key={rule.ruleId}
+                    onClick={() => toggleSelectRule(rule.ruleId)}
                     className={`p-4 rounded-2xl border transition-all cursor-pointer text-left space-y-2.5 ${
                       isSelected
                         ? 'border-teal-500 bg-teal-50/40 dark:bg-teal-950/20 shadow-sm'
@@ -214,12 +214,12 @@ export function RecommendationsAndInsightsPanel({
                         <input
                           type="checkbox"
                           checked={isSelected}
-                          onChange={() => toggleSelectRule(rule.id)}
+                          onChange={() => toggleSelectRule(rule.ruleId)}
                           onClick={(e) => e.stopPropagation()}
                           className="h-4 w-4 rounded text-teal-600 focus:ring-teal-500 cursor-pointer"
                         />
                         <h4 className="font-bold text-sm text-slate-900 dark:text-white">
-                          {rule.name}
+                          {rule.name ?? rule.ruleId}
                         </h4>
                       </div>
                       <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
@@ -232,14 +232,16 @@ export function RecommendationsAndInsightsPanel({
                     </p>
 
                     <div className="flex items-center gap-2 pt-1 text-[11px] text-slate-500 flex-wrap">
-                      <span className="font-mono">Scope: {rule.scope.kind}</span>
+                      <span className="font-mono">
+                        Scope: {rule.scope.datasetId ? 'dataset' : rule.scope.tenantId ? 'tenant' : 'global'}
+                      </span>
                       <span>·</span>
                       <span className="font-mono">Priority: {rule.priority}</span>
-                      {rule.targetColumns && rule.targetColumns.length > 0 && (
+                      {rule.targetFields && rule.targetFields.length > 0 && (
                         <>
                           <span>·</span>
                           <span className="font-mono truncate max-w-[150px]">
-                            Col: {rule.targetColumns.join(', ')}
+                            Col: {rule.targetFields.join(', ')}
                           </span>
                         </>
                       )}
@@ -262,14 +264,14 @@ export function RecommendationsAndInsightsPanel({
           ) : (
             insights.map((insight) => (
               <div
-                key={insight.id}
+                key={insight.insightId}
                 className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-2.5"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-2">
                     <Sparkles className="h-4 w-4 text-teal-500 shrink-0" aria-hidden="true" />
                     <h4 className="font-bold text-sm text-slate-900 dark:text-white">
-                      {insight.headline}
+                      {insight.title}
                     </h4>
                   </div>
                   <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 shrink-0">
@@ -278,18 +280,18 @@ export function RecommendationsAndInsightsPanel({
                 </div>
 
                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  {insight.explanation}
+                  {insight.rationale}
                 </p>
 
-                {insight.suggestedRemediationAction && (
+                {insight.suggestedAction && (
                   <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60 text-xs text-slate-700 dark:text-slate-300 space-y-1">
                     <span className="font-semibold text-slate-900 dark:text-white block">
                       Suggested Remediation:
                     </span>
                     <p className="text-[11px] text-slate-500">
-                      Rule: {insight.suggestedRemediationAction.ruleType}
-                      {insight.suggestedRemediationAction.targetColumn
-                        ? ` on column "${insight.suggestedRemediationAction.targetColumn}"`
+                      {insight.suggestedAction.label}
+                      {insight.suggestedAction.targetColumn
+                        ? ` on column "${insight.suggestedAction.targetColumn}"`
                         : ''}
                     </p>
                   </div>
@@ -404,27 +406,28 @@ export function RecommendationsAndInsightsPanel({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-mono">
-                      {previewResult.aggregateSamples.flatMap((sample) =>
-                        sample.cellDiffs.map((diff, dIdx) => (
-                          <tr key={`${sample.rowId}-${dIdx}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                            <td className="py-1.5 px-3 font-sans text-slate-500">
-                              #{sample.rowIndex + 1}
-                            </td>
-                            <td className="py-1.5 px-3 font-semibold text-slate-900 dark:text-white font-sans">
-                              {diff.column}
-                            </td>
-                            <td className="py-1.5 px-3 text-rose-600 dark:text-rose-400 bg-rose-50/50 dark:bg-rose-950/20">
-                              {diff.beforeValue || '<empty>'}
-                            </td>
-                            <td className="py-1.5 px-3 text-emerald-600 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20">
-                              {diff.afterValue || '<empty>'}
-                            </td>
-                            <td className="py-1.5 px-3 font-sans text-slate-600 dark:text-slate-400">
-                              {diff.reason}
-                            </td>
-                          </tr>
-                        ))
-                      )}
+                      {previewResult.aggregateSamples.map((sample, sIdx) => (
+                        <tr
+                          key={`${sample.sourceRow}-${sample.column}-${sIdx}`}
+                          className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                        >
+                          <td className="py-1.5 px-3 font-sans text-slate-500">
+                            #{sample.sourceRow}
+                          </td>
+                          <td className="py-1.5 px-3 font-semibold text-slate-900 dark:text-white font-sans">
+                            {sample.column}
+                          </td>
+                          <td className="py-1.5 px-3 text-rose-600 dark:text-rose-400 bg-rose-50/50 dark:bg-rose-950/20">
+                            {sample.beforeValue || '<empty>'}
+                          </td>
+                          <td className="py-1.5 px-3 text-emerald-600 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/20">
+                            {sample.afterValue || '<empty>'}
+                          </td>
+                          <td className="py-1.5 px-3 font-sans text-slate-600 dark:text-slate-400">
+                            {sample.reason ?? sample.status}
+                          </td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>

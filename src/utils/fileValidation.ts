@@ -2,15 +2,16 @@ import type { FileValidationResult } from '../types/pipeline';
 
 export type FileValidationCheck = FileValidationResult['checks'][number];
 
-export const ALLOWED_EXTENSIONS = ['csv', 'xlsx', 'xls'] as const;
+export const ALLOWED_EXTENSIONS = ['csv', 'xlsx', 'xls', 'tsv', 'json', 'ndjson'] as const;
 export type AllowedExtension = (typeof ALLOWED_EXTENSIONS)[number];
 
 export const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25 MB exact limit
+export const LARGE_FILE_GUIDANCE_BYTES = 10 * 1024 * 1024; // 10 MB guidance banner threshold
 export const MAX_FILE_NAME_LENGTH = 180;
 const CSV_SAMPLE_INSPECT_BYTES = 64 * 1024;
 
 export const FILE_ACCEPT_ATTRIBUTE =
-  '.csv,.xlsx,.xls,text/csv,application/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel';
+  '.csv,.xlsx,.xls,.tsv,.json,.ndjson,text/csv,application/csv,text/tab-separated-values,application/json,application/x-ndjson,application/ndjson,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel';
 
 export const XLSX_SIGNATURE = [0x50, 0x4b, 0x03, 0x04] as const; // PK\x03\x04
 export const XLS_SIGNATURE = [0xd0, 0xcf, 0x11, 0xe0] as const; // OLE2 CFBF
@@ -59,6 +60,31 @@ export const ALLOWED_MIME_TYPES: Readonly<Record<AllowedExtension, ReadonlySet<s
     'application/excel',
     'application/x-excel',
     'application/x-msexcel',
+    'application/octet-stream',
+  ]),
+  tsv: new Set([
+    '',
+    'text/tab-separated-values',
+    'text/tsv',
+    'application/tsv',
+    'text/plain',
+    'application/octet-stream',
+  ]),
+  json: new Set([
+    '',
+    'application/json',
+    'text/json',
+    'text/plain',
+    'application/octet-stream',
+  ]),
+  ndjson: new Set([
+    '',
+    'application/x-ndjson',
+    'application/ndjson',
+    'application/json-seq',
+    'application/jsonl',
+    'application/json',
+    'text/plain',
     'application/octet-stream',
   ]),
 };
@@ -164,7 +190,7 @@ export function sanitizeFileName(rawName: string, fallback = 'dataset.csv'): str
 
 export function sanitizeDownloadBaseName(rawName: string): string {
   const safe = sanitizeFileName(rawName, 'dataset.csv');
-  const stripped = safe.replace(/\.(csv|xlsx|xls)$/i, '').replace(/[. ]+$/, '');
+  const stripped = safe.replace(/\.(csv|xlsx|xls|tsv|json|ndjson)$/i, '').replace(/[. ]+$/, '');
   return stripped || 'dataset';
 }
 
@@ -196,7 +222,7 @@ export function hasDisguisedExtension(fileName: string): { disguised: boolean; m
 
 export function validateFileSelectionCount(count: number): { valid: boolean; error: string | null } {
   if (count === 0) {
-    return { valid: false, error: 'No file detected. Please choose a single CSV or Excel file.' };
+    return { valid: false, error: 'No file detected. Please choose a single CSV, Excel, TSV, JSON, or NDJSON file.' };
   }
   if (count > 1) {
     return {
@@ -279,8 +305,8 @@ export function validateFileExtension(extension: string): { valid: boolean; chec
       detail: valid
         ? `.${extension.toUpperCase()} allowed`
         : extension
-          ? `Unsupported extension .${extension} — use .csv, .xlsx, or .xls`
-          : 'Missing file extension — use .csv, .xlsx, or .xls',
+          ? `Unsupported extension .${extension} — use .csv, .xlsx, .xls, .tsv, .json, or .ndjson`
+          : 'Missing file extension — use .csv, .xlsx, .xls, .tsv, .json, or .ndjson',
     },
   };
 }
@@ -513,7 +539,8 @@ export function validateFileSignature(
     };
   }
 
-  // CSV: allow valid UTF-8 / UTF-16 text, reject binary files renamed to .csv
+  // Text formats (CSV, TSV, JSON, NDJSON): allow valid UTF-8 / UTF-16 text, reject binary files renamed
+  const extUpper = extension.toUpperCase();
   for (const sig of KNOWN_BINARY_SIGNATURES) {
     if (startsWithBytes(bytes, sig.bytes)) {
       return {
@@ -523,7 +550,7 @@ export function validateFileSignature(
         check: {
           name: 'File signature',
           passed: false,
-          detail: `Binary content (${sig.label}) renamed to .csv was rejected.`,
+          detail: `Binary content (${sig.label}) renamed to .${extension} was rejected.`,
         },
       };
     }
@@ -538,7 +565,7 @@ export function validateFileSignature(
       check: {
         name: 'File signature',
         passed: false,
-        detail: 'Content appears to be binary or invalid text encoding; upload UTF-8 or UTF-16 CSV text.',
+        detail: `Content appears to be binary or invalid text encoding; upload UTF-8 or UTF-16 ${extUpper} text.`,
       },
     };
   }

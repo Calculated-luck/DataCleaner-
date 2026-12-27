@@ -12,13 +12,13 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type {
-  ColumnProfileSummary,
-  DatasetColumnsProfile,
+  ColumnDeepProfile,
+  DatasetColumnProfileReport,
 } from '../../utils/dataWorkspace';
 import { AccessibleDrawer, StatusBadge } from './WorkspacePrimitives';
 
 export interface ColumnProfilingPanelProps {
-  profile: DatasetColumnsProfile | null;
+  profile: DatasetColumnProfileReport | null;
   className?: string;
 }
 
@@ -26,7 +26,7 @@ export function ColumnProfilingPanel({ profile, className = '' }: ColumnProfilin
   const [selectedColumnName, setSelectedColumnName] = useState<string | null>(null);
 
   const columns = profile?.columns ?? [];
-  const selectedColumn: ColumnProfileSummary | null =
+  const selectedColumn: ColumnDeepProfile | null =
     columns.find((c) => c.columnName === selectedColumnName) ?? null;
 
   return (
@@ -72,9 +72,13 @@ export function ColumnProfilingPanel({ profile, className = '' }: ColumnProfilin
               </tr>
             ) : (
               columns.map((col) => {
-                const missingRate = (col.missingCount / Math.max(1, col.totalCount)) * 100;
-                const fatalCount = col.issueRollup?.fatalCount ?? 0;
-                const warnCount = col.issueRollup?.warningCount ?? 0;
+                const totalMissing =
+                  col.nullCount + col.emptyCount + col.whitespaceOnlyCount + col.nullLikeTokenCount;
+                const missingRate = (totalMissing / Math.max(1, col.totalRows)) * 100;
+                const fatalCount =
+                  (col.issueSummary?.bySeverity.critical ?? 0) +
+                  (col.issueSummary?.bySeverity.error ?? 0);
+                const warnCount = col.issueSummary?.bySeverity.warning ?? 0;
 
                 return (
                   <tr
@@ -88,11 +92,11 @@ export function ColumnProfilingPanel({ profile, className = '' }: ColumnProfilin
                     <td className="py-3 px-4">
                       <div className="flex items-center gap-1.5">
                         <span className="font-semibold text-teal-800 dark:text-teal-300">
-                          {col.semanticType}
+                          {col.inferredSemanticType}
                         </span>
-                        {typeof col.typeConfidence === 'number' && (
+                        {col.uniqueKeyCandidate.isCandidate && (
                           <span className="text-[11px] px-1.5 py-0.5 rounded bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 font-bold tabular-nums">
-                            {Math.round(col.typeConfidence * 100)}%
+                            {Math.round(col.uniqueKeyCandidate.score * 100)}%
                           </span>
                         )}
                       </div>
@@ -102,7 +106,7 @@ export function ColumnProfilingPanel({ profile, className = '' }: ColumnProfilin
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-xs tabular-nums">
                           <span>{missingRate.toFixed(1)}%</span>
-                          <span className="text-slate-500">({col.missingCount})</span>
+                          <span className="text-slate-500">({totalMissing})</span>
                         </div>
                         <div className="w-24 bg-slate-200 dark:bg-slate-700 h-1.5 rounded-full overflow-hidden">
                           <div
@@ -123,9 +127,9 @@ export function ColumnProfilingPanel({ profile, className = '' }: ColumnProfilin
                       <span className="font-semibold text-slate-800 dark:text-slate-200">
                         {col.distinctCount.toLocaleString()}
                       </span>
-                      {col.isUnique && (
+                      {col.uniqueKeyCandidate.isCandidate && (
                         <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-bold uppercase">
-                          Unique
+                          Key
                         </span>
                       )}
                     </td>
@@ -172,11 +176,11 @@ export function ColumnProfilingPanel({ profile, className = '' }: ColumnProfilin
               <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
                 <span className="text-xs text-slate-500">Semantic Type</span>
                 <p className="text-base font-bold text-slate-900 dark:text-white mt-0.5">
-                  {selectedColumn.semanticType}
+                  {selectedColumn.inferredSemanticType}
                 </p>
-                {typeof selectedColumn.typeConfidence === 'number' && (
+                {selectedColumn.uniqueKeyCandidate.isCandidate && (
                   <span className="text-[11px] text-teal-600 dark:text-teal-400 font-semibold">
-                    Confidence: {Math.round(selectedColumn.typeConfidence * 100)}%
+                    Key score: {Math.round(selectedColumn.uniqueKeyCandidate.score * 100)}%
                   </span>
                 )}
               </div>
@@ -187,7 +191,7 @@ export function ColumnProfilingPanel({ profile, className = '' }: ColumnProfilin
                   {selectedColumn.distinctCount.toLocaleString()}
                 </p>
                 <span className="text-[11px] text-slate-500">
-                  of {selectedColumn.totalCount.toLocaleString()} total rows
+                  of {selectedColumn.totalRows.toLocaleString()} total rows
                 </span>
               </div>
             </div>
@@ -202,34 +206,35 @@ export function ColumnProfilingPanel({ profile, className = '' }: ColumnProfilin
               <div className="space-y-2 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
                 <div className="flex items-center justify-between text-xs">
                   <span>Standard Nulls (null / undefined):</span>
-                  <span className="font-bold tabular-nums">
-                    {selectedColumn.missingBreakdown?.standardNulls ?? 0}
-                  </span>
+                  <span className="font-bold tabular-nums">{selectedColumn.nullCount}</span>
                 </div>
                 <div className="flex items-center justify-between text-xs">
                   <span>Empty Strings (""):</span>
-                  <span className="font-bold tabular-nums">
-                    {selectedColumn.missingBreakdown?.emptyStrings ?? 0}
-                  </span>
+                  <span className="font-bold tabular-nums">{selectedColumn.emptyCount}</span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span>Whitespace-Only:</span>
+                  <span className="font-bold tabular-nums">{selectedColumn.whitespaceOnlyCount}</span>
                 </div>
                 <div className="flex items-center justify-between text-xs">
                   <span>Null-like Tokens ("N/A", "none", "NaN"):</span>
-                  <span className="font-bold tabular-nums">
-                    {selectedColumn.missingBreakdown?.nullLikeTokens ?? 0}
-                  </span>
+                  <span className="font-bold tabular-nums">{selectedColumn.nullLikeTokenCount}</span>
                 </div>
                 <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs font-bold">
                   <span>Total Missing:</span>
                   <span className="tabular-nums text-rose-600 dark:text-rose-400">
-                    {selectedColumn.missingCount} (
-                    {((selectedColumn.missingCount / Math.max(1, selectedColumn.totalCount)) * 100).toFixed(1)}%)
+                    {selectedColumn.nullCount +
+                      selectedColumn.emptyCount +
+                      selectedColumn.whitespaceOnlyCount +
+                      selectedColumn.nullLikeTokenCount}{' '}
+                    ({(selectedColumn.effectiveMissingRate * 100).toFixed(1)}%)
                   </span>
                 </div>
               </div>
             </div>
 
             {/* Numeric or Text Shape Statistics */}
-            {selectedColumn.numericStats && (
+            {selectedColumn.numeric && (
               <div className="space-y-3">
                 <h3 className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <Hash className="h-4 w-4 text-teal-500" aria-hidden="true" />
@@ -240,37 +245,45 @@ export function ColumnProfilingPanel({ profile, className = '' }: ColumnProfilin
                   <div>
                     <span className="text-slate-500 block">Min</span>
                     <span className="font-bold text-slate-900 dark:text-white">
-                      {selectedColumn.numericStats.min}
+                      {selectedColumn.numeric.min ?? '—'}
                     </span>
                   </div>
                   <div>
                     <span className="text-slate-500 block">Max</span>
                     <span className="font-bold text-slate-900 dark:text-white">
-                      {selectedColumn.numericStats.max}
+                      {selectedColumn.numeric.max ?? '—'}
                     </span>
                   </div>
                   <div>
                     <span className="text-slate-500 block">Mean</span>
                     <span className="font-bold text-slate-900 dark:text-white">
-                      {selectedColumn.numericStats.mean.toFixed(2)}
+                      {selectedColumn.numeric.mean !== null
+                        ? selectedColumn.numeric.mean.toFixed(2)
+                        : '—'}
                     </span>
                   </div>
                   <div>
                     <span className="text-slate-500 block">Median</span>
                     <span className="font-bold text-slate-900 dark:text-white">
-                      {selectedColumn.numericStats.median.toFixed(2)}
+                      {selectedColumn.numeric.median !== null
+                        ? selectedColumn.numeric.median.toFixed(2)
+                        : '—'}
                     </span>
                   </div>
                   <div>
                     <span className="text-slate-500 block">Std Dev</span>
                     <span className="font-bold text-slate-900 dark:text-white">
-                      {selectedColumn.numericStats.stdDev.toFixed(2)}
+                      {selectedColumn.numeric.stdDev !== null
+                        ? selectedColumn.numeric.stdDev.toFixed(2)
+                        : '—'}
                     </span>
                   </div>
                   <div>
                     <span className="text-slate-500 block">IQR</span>
                     <span className="font-bold text-slate-900 dark:text-white">
-                      {selectedColumn.numericStats.iqr.toFixed(2)}
+                      {selectedColumn.numeric.iqr !== null
+                        ? selectedColumn.numeric.iqr.toFixed(2)
+                        : '—'}
                     </span>
                   </div>
                 </div>
@@ -297,14 +310,14 @@ export function ColumnProfilingPanel({ profile, className = '' }: ColumnProfilin
                         </span>
                         <span className="tabular-nums font-bold text-slate-700 dark:text-slate-300">
                           {tv.count.toLocaleString()} (
-                          {((tv.count / Math.max(1, selectedColumn.totalCount)) * 100).toFixed(1)}%)
+                          {((tv.count / Math.max(1, selectedColumn.totalRows)) * 100).toFixed(1)}%)
                         </span>
                       </div>
                       <div className="w-full bg-slate-200 dark:bg-slate-700 h-1.5 rounded-full overflow-hidden">
                         <div
                           className="h-full bg-teal-500 rounded-full"
                           style={{
-                            width: `${(tv.count / Math.max(1, selectedColumn.totalCount)) * 100}%`,
+                            width: `${(tv.count / Math.max(1, selectedColumn.totalRows)) * 100}%`,
                           }}
                         />
                       </div>

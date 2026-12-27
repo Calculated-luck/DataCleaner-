@@ -161,10 +161,26 @@ describe('fileValidation', () => {
   describe('wrong extension and MIME types', () => {
     it('rejects disallowed extensions', async () => {
       const bytes = makeCsvBytes('a,b\n1,2\n');
-      for (const name of ['notes.txt', 'malware.exe', 'doc.pdf', 'data.json', 'noext']) {
+      for (const name of ['notes.txt', 'malware.exe', 'doc.pdf', 'config.yaml', 'noext']) {
         const { outcome } = await validateUploadedFile(makeMockFile(name, bytes, ''));
         expect(outcome.valid, `${name} should be rejected`).toBe(false);
       }
+    });
+
+    it('accepts valid TSV, JSON, and NDJSON files and rejects binary content renamed to them', async () => {
+      const tsvBytes = makeCsvBytes('id\tcity\n1\tIndore\n');
+      const jsonBytes = makeCsvBytes('[{"id":1,"city":"Indore"}]');
+      const ndjsonBytes = makeCsvBytes('{"id":1,"city":"Indore"}\n');
+
+      expect((await validateUploadedFile(makeMockFile('data.tsv', tsvBytes, 'text/tab-separated-values'))).outcome.valid).toBe(true);
+      expect((await validateUploadedFile(makeMockFile('data.json', jsonBytes, 'application/json'))).outcome.valid).toBe(true);
+      expect((await validateUploadedFile(makeMockFile('data.ndjson', ndjsonBytes, 'application/x-ndjson'))).outcome.valid).toBe(true);
+
+      // Binary MZ header renamed to .json / .tsv / .ndjson must be rejected
+      const exeBytes = new Uint8Array([0x4d, 0x5a, 0x90, 0x00]);
+      expect(validateUploadedFileBytes({ name: 'bad.tsv', size: exeBytes.length, type: 'text/tab-separated-values' }, exeBytes).valid).toBe(false);
+      expect(validateUploadedFileBytes({ name: 'bad.json', size: exeBytes.length, type: 'application/json' }, exeBytes).valid).toBe(false);
+      expect(validateUploadedFileBytes({ name: 'bad.ndjson', size: exeBytes.length, type: 'application/x-ndjson' }, exeBytes).valid).toBe(false);
     });
 
     it('rejects mismatched MIME types', async () => {

@@ -18,10 +18,18 @@ import {
   validateFileSignature,
   validateFileSize,
   validateUploadedFile,
+  validateUploadedFileBytes,
 } from './fileValidation';
 import { computeSha256FromBuffer, computeSha256FromText } from './hash';
+import {
+  isMultiFormatExtension,
+  type LineSyntaxError,
+  normalizeDatasetHeaders,
+  parseMultiFormatText,
+} from './multiFormatParser';
 
 export { formatBytes };
+export type { LineSyntaxError };
 
 export interface ParsedWorkbookInfo {
   fileName: string;
@@ -35,16 +43,12 @@ export interface ParsedWorkbookInfo {
   rawCsvText: string;
   workbookBuffer?: ArrayBuffer;
   validation: FileValidationResult;
+  lineErrors?: LineSyntaxError[];
+  parseWarnings?: string[];
 }
 
 function normalizeHeaders(rawHeaders: string[]): string[] {
-  const seen = new Map<string, number>();
-  return rawHeaders.map((h, idx) => {
-    const clean = String(h ?? '').trim() || `column_${idx + 1}`;
-    const count = seen.get(clean) ?? 0;
-    seen.set(clean, count + 1);
-    return count === 0 ? clean : `${clean}_${count + 1}`;
-  });
+  return normalizeDatasetHeaders(rawHeaders);
 }
 
 function matrixToDataset(matrix: unknown[][]): { headers: string[]; rows: RawRow[]; rawCsvText: string } {
@@ -93,6 +97,192 @@ function escapeCsvCell(value: string): string {
   return s;
 }
 
+export interface ParseBufferOptions {
+  requestedSheet?: string;
+  onProgress?: (processedRows: number, totalRows: number) => void;
+}
+
+/**
+ * Pure buffer-based parser shared by the main thread and the Web Worker.
+ * Reuses exact `fileValidation` checks and supports CSV, XLSX, XLS, TSV, JSON, and NDJSON.
+ */
+export async function parseUploadedFileBuffer(
+  buffer: ArrayBuffer,
+  meta: { name: string; size: number; type: string },
+  options: ParseBufferOptions = {}
+): Promise<ParsedWorkbookInfo> {
+  const bytes = new Uint8Array(buffer);
+  const outcome = validateUploadedFileBytes(meta, bytes);
+
+  if (!outcome.valid) {
+    return {
+      fileName: outcome.sanitizedName,
+      extension: outcome.extension,
+      sizeBytes: meta.size,
+      sha256: '',
+      sheetNames: [],
+      selectedSheet: '',
+      headers: [],
+      rows: [],
+      rawCsvText: '',
+      validation: {
+        valid: false,
+        fileName: outcome.sanitizedName,
+        fileExtension: outcome.extension,
+        fileSizeBytes: meta.size,
+        sheetName: '',
+        availableSheets: [],
+        encodingNote: outcome.encodingNote,
+        checks: outcome.checks,
+      },
+    };
+  }
+
+  const sha256 = await computeSha256FromBuffer(buffer);
+  const ext = outcome.extension.toLowerCase();
+
+  // Multi-format text parsers: TSV, JSON array, NDJSON
+  if (isMultiFormatExtension(ext)) {
+    const decoded = decodeCsvBytes(bytes);
+    const parsed = parseMultiFormatText(ext, decoded.text, {
+      onProgress: options.onProgress,
+    });
+
+    const parseWarnings: string[] = [];
+    if (parsed.truncatedNesting) {
+      parseWarnings.push('Deeply nested JSON objects were safely serialized at the depth/column cap.');
+    }
+    if (parsed.lineErrors.length > 0 && !parsed.error) {
+      const sample = parsed.lineErrors
+        .slice(0, 3)
+        .map((e) => e.message)
+        .join(' · ');
+      parseWarnings.push(
+        `Skipped ${parsed.lineErrors.length} malformed line${parsed.lineErrors.length === 1 ? '' : 's'}: ${sample}`
+      );
+    }
+
+    const sheetLabel = ext.toUpperCase();
+    const baseChecks = parsed.error
+      ? [
+          ...outcome.checks,
+          {
+            name: `${sheetLabel} structure`,
+            passed: false,
+            detail: parsed.error,
+          },
+        ]
+      : parseWarnings.length > 0
+        ? [
+            ...outcome.checks,
+            {
+              name: `${sheetLabel} structure`,
+              passed: true,
+              detail: parseWarnings.join(' '),
+            },
+          ]
+        : [
+            ...outcome.checks,
+            {
+              name: `${sheetLabel} structure`,
+              passed: true,
+              detail: `Parsed ${parsed.rows.length} record${parsed.rows.length === 1 ? '' : 's'} cleanly`,
+            },
+          ];
+
+    const validation = buildFileValidationResult({
+      fileName: outcome.sanitizedName,
+      extension: outcome.extension,
+      sizeBytes: meta.size,
+      sheetNames: [sheetLabel],
+      selectedSheet: sheetLabel,
+      headers: parsed.headers,
+      rowCount: parsed.rows.length,
+      rawCsvText: parsed.rawCsvText,
+      baseChecks,
+      encodingNote: outcome.encodingNote,
+    });
+
+    if (parsed.error) {
+      validation.valid = false;
+    }
+
+    return {
+      fileName: outcome.sanitizedName,
+      extension: outcome.extension,
+      sizeBytes: meta.size,
+      sha256,
+      sheetNames: [sheetLabel],
+      selectedSheet: sheetLabel,
+      headers: parsed.headers,
+      rows: parsed.rows,
+      rawCsvText: parsed.rawCsvText,
+      workbookBuffer: buffer,
+      validation,
+      lineErrors: parsed.lineErrors.length > 0 ? parsed.lineErrors : undefined,
+      parseWarnings: parseWarnings.length > 0 ? parseWarnings : undefined,
+    };
+  }
+
+  // Existing CSV / XLSX / XLS handling via SheetJS
+  const workbook =
+    ext === 'csv'
+      ? XLSX.read(decodeCsvBytes(bytes).text, { type: 'string', raw: true })
+      : XLSX.read(buffer, {
+          type: 'array',
+          raw: true,
+          cellDates: false,
+          cellText: false,
+        });
+
+  const sheetNames = workbook.SheetNames.length > 0 ? workbook.SheetNames : ['Sheet1'];
+  const selectedSheet =
+    options.requestedSheet && sheetNames.includes(options.requestedSheet)
+      ? options.requestedSheet
+      : sheetNames[0];
+  const worksheet = workbook.Sheets[selectedSheet];
+
+  let matrix: unknown[][] = [];
+  if (worksheet) {
+    matrix = XLSX.utils.sheet_to_json(worksheet, {
+      header: 1,
+      defval: '',
+      raw: false,
+      blankrows: false,
+    }) as unknown[][];
+  }
+
+  const { headers, rows, rawCsvText } = matrixToDataset(matrix);
+  options.onProgress?.(rows.length, rows.length);
+
+  const validation = buildFileValidationResult({
+    fileName: outcome.sanitizedName,
+    extension: outcome.extension,
+    sizeBytes: meta.size,
+    sheetNames,
+    selectedSheet,
+    headers,
+    rowCount: rows.length,
+    rawCsvText,
+    baseChecks: outcome.checks,
+    encodingNote: outcome.encodingNote,
+  });
+
+  return {
+    fileName: outcome.sanitizedName,
+    extension: outcome.extension,
+    sizeBytes: meta.size,
+    sha256,
+    sheetNames,
+    selectedSheet,
+    headers,
+    rows,
+    rawCsvText,
+    workbookBuffer: buffer,
+    validation,
+  };
+}
+
 export async function parseUploadedFile(file: File, requestedSheet?: string): Promise<ParsedWorkbookInfo> {
   const { outcome, buffer } = await validateUploadedFile(file);
 
@@ -120,59 +310,11 @@ export async function parseUploadedFile(file: File, requestedSheet?: string): Pr
     };
   }
 
-  const sha256 = await computeSha256FromBuffer(buffer);
-  const workbook =
-    outcome.extension === 'csv'
-      ? XLSX.read(decodeCsvBytes(new Uint8Array(buffer)).text, { type: 'string', raw: true })
-      : XLSX.read(buffer, {
-          type: 'array',
-          raw: true,
-          cellDates: false,
-          cellText: false,
-        });
-
-  const sheetNames = workbook.SheetNames.length > 0 ? workbook.SheetNames : ['Sheet1'];
-  const selectedSheet =
-    requestedSheet && sheetNames.includes(requestedSheet) ? requestedSheet : sheetNames[0];
-  const worksheet = workbook.Sheets[selectedSheet];
-
-  let matrix: unknown[][] = [];
-  if (worksheet) {
-    matrix = XLSX.utils.sheet_to_json(worksheet, {
-      header: 1,
-      defval: '',
-      raw: false,
-      blankrows: false,
-    }) as unknown[][];
-  }
-
-  const { headers, rows, rawCsvText } = matrixToDataset(matrix);
-  const validation = buildFileValidationResult({
-    fileName: outcome.sanitizedName,
-    extension: outcome.extension,
-    sizeBytes: file.size,
-    sheetNames,
-    selectedSheet,
-    headers,
-    rowCount: rows.length,
-    rawCsvText,
-    baseChecks: outcome.checks,
-    encodingNote: outcome.encodingNote,
-  });
-
-  return {
-    fileName: outcome.sanitizedName,
-    extension: outcome.extension,
-    sizeBytes: file.size,
-    sha256,
-    sheetNames,
-    selectedSheet,
-    headers,
-    rows,
-    rawCsvText,
-    workbookBuffer: buffer,
-    validation,
-  };
+  return parseUploadedFileBuffer(
+    buffer,
+    { name: file.name, size: file.size, type: file.type },
+    { requestedSheet }
+  );
 }
 
 export async function parseBufferSheet(

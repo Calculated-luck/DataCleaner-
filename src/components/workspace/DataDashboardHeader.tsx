@@ -70,7 +70,7 @@ export function DataDashboardHeader({
 
   const schemaStatus = dashboardSummary?.schemaDrift.status ?? 'inferred';
   const schemaBadgeVariant =
-    schemaStatus === 'matched' ? 'success' : schemaStatus === 'drifted' ? 'warning' : 'neutral';
+    schemaStatus === 'match' ? 'success' : schemaStatus === 'changed' ? 'warning' : 'neutral';
 
   return (
     <div className="space-y-4">
@@ -159,8 +159,8 @@ export function DataDashboardHeader({
                   Data Quality Score
                 </h2>
                 <StatusBadge
-                  status={qualityScore?.isHighQuality ? 'success' : 'warning'}
-                  label={qualityScore?.isHighQuality ? 'High Quality' : 'Review Recommended'}
+                  status={score >= 80 ? 'success' : 'warning'}
+                  label={score >= 80 ? 'High Quality' : 'Review Recommended'}
                   size="sm"
                 />
               </div>
@@ -176,23 +176,23 @@ export function DataDashboardHeader({
               <div className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/80 text-emerald-800 dark:text-emerald-300 text-xs font-semibold tabular-nums">
                 <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>
-                  Cleaned: {cleanedComparison.rowReconciliation.cleanedCount.toLocaleString()} rows
+                  Cleaned: {cleanedComparison.reconciliation.cleanedRowCount.toLocaleString()} rows
                 </span>
               </div>
-              {cleanedComparison.rowReconciliation.quarantinedCount > 0 && (
+              {cleanedComparison.reconciliation.quarantinedRowCount > 0 && (
                 <div className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/80 text-amber-800 dark:text-amber-300 text-xs font-semibold tabular-nums">
                   <ArrowDownRight className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>
-                    Quarantined: {cleanedComparison.rowReconciliation.quarantinedCount.toLocaleString()} rows
+                    Quarantined: {cleanedComparison.reconciliation.quarantinedRowCount.toLocaleString()} rows
                   </span>
                 </div>
               )}
-              {typeof cleanedComparison.qualityDelta?.overallScoreDelta === 'number' && (
+              {typeof cleanedComparison.overallScoreDelta?.absoluteDelta === 'number' && (
                 <div className="flex items-center gap-1 px-3 py-1 rounded-xl bg-teal-50 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800/80 text-teal-800 dark:text-teal-300 text-xs font-bold tabular-nums">
                   <span>Score Delta:</span>
                   <span>
-                    {cleanedComparison.qualityDelta.overallScoreDelta >= 0 ? '+' : ''}
-                    {cleanedComparison.qualityDelta.overallScoreDelta.toFixed(1)} pts
+                    {cleanedComparison.overallScoreDelta.absoluteDelta >= 0 ? '+' : ''}
+                    {cleanedComparison.overallScoreDelta.absoluteDelta.toFixed(1)} pts
                   </span>
                 </div>
               )}
@@ -203,11 +203,11 @@ export function DataDashboardHeader({
         {/* 5 Quality Dimension Progress Bars */}
         {qualityScore && (
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-3 border-t border-slate-200/80 dark:border-slate-800">
-            {Object.entries(qualityScore.dimensions).map(([key, dim]) => (
-              <div key={key} className="space-y-1.5">
+            {qualityScore.dimensions.map((dim) => (
+              <div key={dim.dimension} className="space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-semibold text-slate-700 dark:text-slate-300 capitalize">
-                    {dim.name}
+                    {dim.dimension}
                   </span>
                   <span className="font-bold tabular-nums text-slate-900 dark:text-white">
                     {Math.round(dim.score)}%
@@ -286,7 +286,7 @@ export function DataDashboardHeader({
           <span>Current (Cleaned)</span>
           {cleanedComparison && (
             <span className="text-xs px-1.5 py-0.5 rounded-md bg-teal-100 dark:bg-teal-900/60 text-teal-800 dark:text-teal-300 font-bold">
-              {cleanedComparison.rowReconciliation.cleanedCount.toLocaleString()}
+              {cleanedComparison.reconciliation.cleanedRowCount.toLocaleString()}
             </span>
           )}
         </button>
@@ -320,7 +320,7 @@ export function DataDashboardHeader({
           <span>Quarantined (Review Needed)</span>
           {cleanedComparison && (
             <span className="text-xs px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-300 font-bold">
-              {cleanedComparison.rowReconciliation.quarantinedCount.toLocaleString()}
+              {cleanedComparison.reconciliation.quarantinedRowCount.toLocaleString()}
             </span>
           )}
         </button>
