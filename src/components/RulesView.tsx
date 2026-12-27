@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Download,
   GitCompareArrows,
+  Layers,
   Play,
   RotateCcw,
   ShieldCheck,
@@ -18,8 +19,11 @@ import type {
   ColumnSchemaRule,
   DateDisambiguation,
   PipelineRunSummary,
+  ProcessedRow,
   RuleRecipePreset,
 } from '../types/pipeline';
+import type { MultiColumnRuleDefinition } from '../utils/editStack';
+import { RuleBuilderModal } from './RuleBuilderModal';
 import type { UseDataWorkspaceReturn } from '../hooks/useDataWorkspace';
 import { triggerDownload } from '../utils/fileParser';
 import { shortHash } from '../utils/hash';
@@ -47,6 +51,8 @@ interface RulesViewProps {
   onLoadPreset: (preset: RuleRecipePreset) => void;
   onDeletePreset: (id: string) => void;
   onImportRecipeJson: (preset: RuleRecipePreset) => void;
+  onApplyMultiColumnRule?: (rule: MultiColumnRuleDefinition) => void;
+  processedRows?: readonly ProcessedRow[];
   workspace?: UseDataWorkspaceReturn;
 }
 
@@ -164,10 +170,13 @@ export function RulesView({
   onLoadPreset,
   onDeletePreset,
   onImportRecipeJson,
+  onApplyMultiColumnRule,
+  processedRows,
 }: RulesViewProps) {
   const [presetName, setPresetName] = useState('');
   const [importPlan, setImportPlan] = useState<RecipeImportPlan | null>(null);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [isRuleBuilderOpen, setIsRuleBuilderOpen] = useState(false);
   const importRef = useRef<HTMLInputElement | null>(null);
 
   const handleExportRecipe = async () => {
@@ -212,6 +221,10 @@ export function RulesView({
         description="Same input + same rule version produces identical outputs, verified by fingerprint."
         actions={
           <>
+            <Button variant="secondary" onClick={() => setIsRuleBuilderOpen(true)}>
+              <Layers className="h-4 w-4 text-primary" aria-hidden="true" />
+              <span>Multi-column rule</span>
+            </Button>
             <Button variant="secondary" onClick={onResetSafeDefaults}>
               <RotateCcw className="h-4 w-4" aria-hidden="true" />
               <span>Safe defaults</span>
@@ -684,6 +697,19 @@ export function RulesView({
           </div>
         )}
       </AccessibleModal>
+
+      {/* Multi-Column Rule Builder Modal */}
+      <RuleBuilderModal
+        isOpen={isRuleBuilderOpen}
+        onClose={() => setIsRuleBuilderOpen(false)}
+        headers={headers}
+        processedRows={processedRows ?? []}
+        onSaveRule={(newRule) => {
+          if (onApplyMultiColumnRule) {
+            onApplyMultiColumnRule(newRule);
+          }
+        }}
+      />
     </div>
   );
 }

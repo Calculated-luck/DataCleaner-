@@ -48,6 +48,21 @@ import type {
   RuleRecipePreset,
   WorkspaceTab,
 } from './types/pipeline';
+import {
+  applyMultiColumnRule,
+  canRedo as canRedoEditStack,
+  canUndo as canUndoEditStack,
+  createEditStack,
+  getDirtyCount,
+  pushAction,
+  redoAction,
+  undoAction,
+  type CellEditAction,
+  type EditStackState,
+  type MultiColumnRuleDefinition,
+  type RuleCreateAction,
+} from './utils/editStack';
+import { redactValue } from './utils/rulesEngine/piiRedactor';
 import { computeDatasetDiff } from './utils/cellDiffEngine';
 import {
   createDemoDatasetFile,
@@ -138,6 +153,7 @@ export default function App() {
       summary: PipelineRunSummary;
     }>
   >([]);
+  const [editStack, setEditStack] = useState<EditStackState>(() => createEditStack(50));
   const [rowNotes, setRowNotes] = useState<Record<number, string>>({});
   const [hiddenColumns, setHiddenColumns] = useState<string[]>([]);
   const [rowDensity, setRowDensity] = useState<RowDensity>('comfortable');
@@ -193,6 +209,7 @@ export default function App() {
       setAuditEvents(result.auditEvents);
       setCurrentRun(result.summary);
       setReviewHistory([]);
+      setEditStack(createEditStack(50));
       if (options?.captureBaseline) {
         const diff = computeDatasetDiff(ds.rows, result.processedRows, ds.headers, {
           idColumn: activeRules.primaryKeyColumn,
@@ -473,6 +490,7 @@ export default function App() {
       setAuditEvents(workerResult.output.auditEvents);
       setCurrentRun(workerResult.output.summary);
       setReviewHistory([]);
+      setEditStack(createEditStack(50));
       setSnapshots([baseline]);
       setRowNotes({});
       setHiddenColumns([]);
@@ -632,7 +650,7 @@ export default function App() {
     setCurrentRun(nextSummary);
   };
 
-  const handleUndoReviewAction = () => {
+  const handleUndoReviewAction = useCallback(() => {
     if (reviewHistory.length === 0) return;
     const last = reviewHistory[reviewHistory.length - 1];
     setReviewHistory((prev) => prev.slice(0, -1));
@@ -641,7 +659,264 @@ export default function App() {
     setAfterProfile(last.afterProfile);
     setCurrentRun(last.summary);
     notify(`Undid: ${last.label}.`);
-  };
+  }, [reviewHistory, notify]);
+
+  const handleCellEdit = useCallback(
+    (sourceRow: number, column: string, newValue: string, oldValue: string) => {
+      if (newValue === oldValue) return;
+      const targetRow = processedRows.find((r) => r.sourceRow === sourceRow);
+      if (!targetRow) return;
+
+      const timestamp = new Date().toISOString();
+      const action: CellEditAction = {
+        type: 'cell_edit',
+        id: `edit-${Date.now()}-${sourceRow}-${column}`,
+        timestamp,
+        sourceRow,
+        column,
+        beforeValue: oldValue,
+        afterValue: newValue,
+        description: `Edit Row #${sourceRow} [${column}]`,
+      };
+
+      setEditStack((prev) => pushAction(prev, action));
+
+      const nextRows = processedRows.map((r) => {
+        if (r.sourceRow === sourceRow) {
+          return {
+            ...r,
+            status: r.status === 'cleaned' ? ('approved_override' as const) : r.status,
+            cleanedValues: {
+              ...r.cleanedValues,
+              [column]: newValue,
+            },
+            humanDecision: {
+              action: 'correct' as const,
+              note: `Inline edit: [${column}] changed from "${oldValue}" to "${newValue}"`,
+              timestamp,
+              previousValues: { ...r.cleanedValues },
+            },
+          };
+        }
+        return r;
+      });
+
+      const newAuditEvent: AuditEvent = {
+        id: `AUDIT-EDIT-${Date.now()}-${sourceRow}-${column}`,
+        timestamp,
+        sourceRow,
+        column,
+        ruleId: 'INLINE_CELL_EDIT',
+        ruleVersion: 'v1.0.0',
+        actor: 'human-review',
+        action: 'HUMAN_CORRECT',
+        beforeValue: redactValue(oldValue, column).value,
+        afterValue: redactValue(newValue, column).value,
+        reason: `Inline cell edit: ${column}`,
+        statusAfter: targetRow.status === 'cleaned' ? 'approved_override' : targetRow.status,
+      };
+
+      const nextEvents = [...auditEvents, newAuditEvent];
+      setProcessedRows(nextRows);
+      setAuditEvents(nextEvents);
+
+      if (dataset && rules) {
+        const cleanedActive = nextRows.filter(
+          (r) => r.status === 'cleaned' || r.status === 'approved_override'
+        );
+        const nextAfterProfile = profileDataset(
+          dataset.headers,
+          cleanedActive.map((r) => r.cleanedValues),
+          schema,
+          rules
+        );
+        setAfterProfile(nextAfterProfile);
+        if (currentRun) {
+          setCurrentRun({
+            ...currentRun,
+            cleanedCount: nextRows.filter((r) => r.status === 'cleaned').length,
+            overrideCount: nextRows.filter((r) => r.status === 'approved_override').length,
+            auditEventCount: nextEvents.length,
+            afterCompletenessPct: nextAfterProfile.completenessPct,
+          });
+        }
+      }
+
+      notify(`Updated Row #${sourceRow} [${column}].`);
+    },
+    [processedRows, auditEvents, dataset, rules, schema, currentRun, notify]
+  );
+
+  const handleApplyMultiColumnRule = useCallback(
+    (rule: MultiColumnRuleDefinition) => {
+      if (!dataset || !rules || processedRows.length === 0) return;
+
+      const result = applyMultiColumnRule(processedRows, rule);
+      if (result.affectedRowCount === 0) {
+        notify(`Multi-column rule "${rule.name}" had no matches.`);
+        return;
+      }
+
+      const action: RuleCreateAction = {
+        type: 'rule_create',
+        id: `rule-create-${Date.now()}-${rule.id}`,
+        timestamp: new Date().toISOString(),
+        rule,
+        affectedRowCount: result.affectedRowCount,
+        description: `Applied rule: ${rule.name}`,
+        previousRows: processedRows,
+        previousAuditEvents: auditEvents,
+      };
+
+      setEditStack((prev) => pushAction(prev, action));
+      setProcessedRows(result.updatedRows);
+      const nextEvents = [...auditEvents, ...result.auditEvents];
+      setAuditEvents(nextEvents);
+
+      const cleanedActive = result.updatedRows.filter(
+        (r) => r.status === 'cleaned' || r.status === 'approved_override'
+      );
+      const nextAfterProfile = profileDataset(
+        dataset.headers,
+        cleanedActive.map((r) => r.cleanedValues),
+        schema,
+        rules
+      );
+      setAfterProfile(nextAfterProfile);
+
+      if (currentRun) {
+        setCurrentRun({
+          ...currentRun,
+          cleanedCount: result.updatedRows.filter((r) => r.status === 'cleaned').length,
+          quarantinedCount: result.updatedRows.filter((r) => r.status === 'quarantined').length,
+          overrideCount: result.updatedRows.filter((r) => r.status === 'approved_override').length,
+          auditEventCount: nextEvents.length,
+          afterCompletenessPct: nextAfterProfile.completenessPct,
+        });
+      }
+
+      notify(`Applied rule "${rule.name}" (${result.affectedRowCount} rows affected).`);
+    },
+    [dataset, rules, processedRows, auditEvents, schema, currentRun, notify]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (canUndoEditStack(editStack)) {
+      const { nextState, action } = undoAction(editStack);
+      if (!action) return;
+      setEditStack(nextState);
+
+      if (action.type === 'cell_edit') {
+        const nextRows = processedRows.map((r) => {
+          if (r.sourceRow === action.sourceRow) {
+            return {
+              ...r,
+              cleanedValues: {
+                ...r.cleanedValues,
+                [action.column]: action.beforeValue,
+              },
+            };
+          }
+          return r;
+        });
+        setProcessedRows(nextRows);
+
+        if (dataset && rules) {
+          const cleanedActive = nextRows.filter(
+            (r) => r.status === 'cleaned' || r.status === 'approved_override'
+          );
+          const nextAfterProfile = profileDataset(
+            dataset.headers,
+            cleanedActive.map((r) => r.cleanedValues),
+            schema,
+            rules
+          );
+          setAfterProfile(nextAfterProfile);
+        }
+        notify(`Undid edit on Row #${action.sourceRow} [${action.column}].`);
+      } else if (action.type === 'rule_create') {
+        if (action.previousRows) {
+          setProcessedRows(action.previousRows);
+          if (action.previousAuditEvents) {
+            setAuditEvents(action.previousAuditEvents);
+          }
+          if (dataset && rules) {
+            const cleanedActive = action.previousRows.filter(
+              (r) => r.status === 'cleaned' || r.status === 'approved_override'
+            );
+            const nextAfterProfile = profileDataset(
+              dataset.headers,
+              cleanedActive.map((r) => r.cleanedValues),
+              schema,
+              rules
+            );
+            setAfterProfile(nextAfterProfile);
+          }
+        }
+        notify(`Undid rule "${action.rule.name}".`);
+      }
+      return;
+    }
+
+    if (reviewHistory.length > 0) {
+      handleUndoReviewAction();
+    }
+  }, [editStack, processedRows, dataset, rules, schema, notify, reviewHistory, handleUndoReviewAction]);
+
+  const handleRedo = useCallback(() => {
+    if (!canRedoEditStack(editStack)) return;
+    const { nextState, action } = redoAction(editStack);
+    if (!action) return;
+    setEditStack(nextState);
+
+    if (action.type === 'cell_edit') {
+      const nextRows = processedRows.map((r) => {
+        if (r.sourceRow === action.sourceRow) {
+          return {
+            ...r,
+            cleanedValues: {
+              ...r.cleanedValues,
+              [action.column]: action.afterValue,
+            },
+          };
+        }
+        return r;
+      });
+      setProcessedRows(nextRows);
+
+      if (dataset && rules) {
+        const cleanedActive = nextRows.filter(
+          (r) => r.status === 'cleaned' || r.status === 'approved_override'
+        );
+        const nextAfterProfile = profileDataset(
+          dataset.headers,
+          cleanedActive.map((r) => r.cleanedValues),
+          schema,
+          rules
+        );
+        setAfterProfile(nextAfterProfile);
+      }
+      notify(`Redid edit on Row #${action.sourceRow} [${action.column}].`);
+    } else if (action.type === 'rule_create') {
+      const result = applyMultiColumnRule(processedRows, action.rule);
+      setProcessedRows(result.updatedRows);
+      setAuditEvents((prev) => [...prev, ...result.auditEvents]);
+
+      if (dataset && rules) {
+        const cleanedActive = result.updatedRows.filter(
+          (r) => r.status === 'cleaned' || r.status === 'approved_override'
+        );
+        const nextAfterProfile = profileDataset(
+          dataset.headers,
+          cleanedActive.map((r) => r.cleanedValues),
+          schema,
+          rules
+        );
+        setAfterProfile(nextAfterProfile);
+      }
+      notify(`Redid rule "${action.rule.name}".`);
+    }
+  }, [editStack, processedRows, dataset, rules, schema, notify]);
 
   const handleHumanDecision = async (
     sourceRow: number,
@@ -878,6 +1153,7 @@ export default function App() {
       setCurrentRun(restored.summary);
       setRowNotes(restored.rowNotes);
       setReviewHistory([]);
+      setEditStack(createEditStack(50));
       notify(`Restored checkpoint "${restored.label}".`);
     },
     [snapshots, notify]
@@ -1025,6 +1301,11 @@ export default function App() {
     []
   );
 
+  const handleUndoRef = useRef(handleUndo);
+  handleUndoRef.current = handleUndo;
+  const handleRedoRef = useRef(handleRedo);
+  handleRedoRef.current = handleRedo;
+
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -1045,6 +1326,25 @@ export default function App() {
         e.preventDefault();
         setPaletteOpen(false);
         setShortcutsOpen((prev) => !prev);
+        return;
+      }
+
+      if (!isEditableEventTarget(e.target)) {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+          if (e.shiftKey) {
+            e.preventDefault();
+            handleRedoRef.current();
+          } else {
+            e.preventDefault();
+            handleUndoRef.current();
+          }
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+          e.preventDefault();
+          handleRedoRef.current();
+          return;
+        }
       }
     };
     window.addEventListener('keydown', onGlobalKeyDown);
@@ -1162,16 +1462,31 @@ export default function App() {
       },
       {
         id: 'action-undo',
-        title: 'Undo Last Review Action',
-        description:
-          reviewHistory.length > 0
-            ? `Revert: ${reviewHistory[reviewHistory.length - 1]?.label}`
-            : 'No review actions to undo',
+        title: 'Undo last edit or rule',
+        description: canUndoEditStack(editStack)
+          ? `Revert: ${editStack.past[editStack.past.length - 1]?.description || 'last edit'}`
+          : reviewHistory.length > 0
+          ? `Revert: ${reviewHistory[reviewHistory.length - 1]?.label}`
+          : 'No actions to undo',
         category: 'Actions',
-        keywords: ['revert', 'rollback'],
-        disabled: reviewHistory.length === 0,
-        disabledReason: 'No review actions to undo yet',
-        onExecute: handleUndoReviewAction,
+        shortcut: 'Ctrl+Z',
+        keywords: ['undo', 'revert', 'history', 'rollback'],
+        disabled: !canUndoEditStack(editStack) && reviewHistory.length === 0,
+        disabledReason: 'No actions to undo yet',
+        onExecute: handleUndo,
+      },
+      {
+        id: 'action-redo',
+        title: 'Redo undone action',
+        description: canRedoEditStack(editStack)
+          ? `Re-apply: ${editStack.future[0]?.description || 'next action'}`
+          : 'No actions to redo',
+        category: 'Actions',
+        shortcut: 'Ctrl+Y',
+        keywords: ['redo', 'repeat', 'history'],
+        disabled: !canRedoEditStack(editStack),
+        disabledReason: 'No actions to redo yet',
+        onExecute: handleRedo,
       },
       {
         id: 'workspace-sessions',
@@ -1206,10 +1521,12 @@ export default function App() {
     isProcessing,
     quarantineCount,
     reviewHistory,
+    editStack,
     handleSwitchScope,
     handleLoadDemoDataset,
     handleRunAndSaveSnapshot,
-    handleUndoReviewAction,
+    handleUndo,
+    handleRedo,
     handleStartTour,
   ]);
 
@@ -1451,6 +1768,8 @@ export default function App() {
             onLoadPreset={handleLoadPreset}
             onDeletePreset={handleDeletePreset}
             onImportRecipeJson={handleImportRecipeJson}
+            onApplyMultiColumnRule={handleApplyMultiColumnRule}
+            processedRows={processedRows}
           />
         )}
 
@@ -1469,10 +1788,19 @@ export default function App() {
             onShowAllColumns={handleShowAllColumns}
             rowDensity={rowDensity}
             onChangeRowDensity={setRowDensity}
-            canUndo={reviewHistory.length > 0}
-            undoCount={reviewHistory.length}
-            lastUndoLabel={reviewHistory[reviewHistory.length - 1]?.label}
-            onUndo={handleUndoReviewAction}
+            canUndo={canUndoEditStack(editStack) || reviewHistory.length > 0}
+            undoCount={editStack.past.length + reviewHistory.length}
+            lastUndoLabel={
+              canUndoEditStack(editStack)
+                ? editStack.past[editStack.past.length - 1]?.description || 'Undo last edit'
+                : reviewHistory[reviewHistory.length - 1]?.label
+            }
+            onUndo={handleUndo}
+            canRedo={canRedoEditStack(editStack)}
+            redoCount={editStack.future.length}
+            onRedo={handleRedo}
+            dirtyCount={getDirtyCount(editStack)}
+            onCellEdit={handleCellEdit}
             onHumanDecision={(rowNum, action, note, edited) => {
               void handleHumanDecision(rowNum, action, note, edited);
             }}

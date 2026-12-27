@@ -356,6 +356,9 @@ const SHORTCUT_GROUPS = [
   {
     title: 'Workspace & Tables',
     items: [
+      { keys: 'Ctrl+Z / Cmd+Z', label: 'Undo cell edit or recipe rule' },
+      { keys: 'Ctrl+Y / Cmd+Shift+Z', label: 'Redo previously undone action' },
+      { keys: 'Double-Click', label: 'Inline cell edit on Cleaned rows' },
       { keys: '← / →', label: 'Navigate between accessible tabs' },
       { keys: 'Home / End', label: 'Jump to first or last tab' },
       { keys: 'Tab / Shift+Tab', label: 'Cycle focus within dialogs and drawers' },

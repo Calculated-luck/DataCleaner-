@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
@@ -11,6 +13,7 @@ import {
   GitCompareArrows,
   History,
   Lock,
+  Redo2,
   RotateCcw,
   Search,
   ShieldAlert,
@@ -19,6 +22,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
+import { validateEditedCell } from '../utils/editStack';
 import { type AriaSortValue, usePagedSort } from '../hooks/usePagedSort';
 import type {
   CleaningRuleConfig,
@@ -71,6 +75,11 @@ interface DataTablesViewProps {
   undoCount: number;
   lastUndoLabel?: string;
   onUndo: () => void;
+  canRedo?: boolean;
+  redoCount?: number;
+  onRedo?: () => void;
+  dirtyCount?: number;
+  onCellEdit?: (sourceRow: number, column: string, newValue: string, oldValue: string) => void;
   onHumanDecision: (
     sourceRow: number,
     action: HumanActionType,
@@ -221,6 +230,11 @@ export function DataTablesView({
   undoCount,
   lastUndoLabel,
   onUndo,
+  canRedo = false,
+  redoCount = 0,
+  onRedo,
+  dirtyCount = 0,
+  onCellEdit,
   onHumanDecision,
   onBulkHumanDecision,
   onRestoreRow,
@@ -267,10 +281,36 @@ export function DataTablesView({
   const [diffDrawerRow, setDiffDrawerRow] = useState<ProcessedRow | null>(null);
   const [editingRow, setEditingRow] = useState<number | null>(null);
   const [editDraft, setEditDraft] = useState<Record<string, string>>({});
+  const [editingCell, setEditingCell] = useState<{ sourceRow: number; column: string } | null>(null);
+  const [editCellValue, setEditCellValue] = useState('');
   const [reviewNote, setReviewNote] = useState('');
   const [actionRowNoteId, setActionRowNoteId] = useState<{ row: number; action: 'keep_as_is' | 'exclude' } | null>(null);
   const [bulkExcludePrompt, setBulkExcludePrompt] = useState(false);
   const [bulkExcludeNote, setBulkExcludeNote] = useState('');
+
+  const handleStartInlineEdit = (sourceRow: number, column: string, initialValue: string) => {
+    setEditingCell({ sourceRow, column });
+    setEditCellValue(initialValue);
+  };
+
+  const handleCancelInlineEdit = () => {
+    setEditingCell(null);
+    setEditCellValue('');
+  };
+
+  const handleCommitInlineEdit = (sourceRow: number, column: string, originalValue: string) => {
+    if (editCellValue !== originalValue) {
+      if (onCellEdit) {
+        onCellEdit(sourceRow, column, editCellValue, originalValue);
+      } else {
+        const row = processedRows.find((r) => r.sourceRow === sourceRow);
+        const updated = { ...row?.cleanedValues, [column]: editCellValue };
+        onHumanDecision(sourceRow, 'correct', `Inline cell edit on "${column}"`, updated);
+      }
+    }
+    setEditingCell(null);
+    setEditCellValue('');
+  };
 
   // Clear local selections & facet filters when switching datasets
   useEffect(() => {
@@ -618,17 +658,38 @@ export function DataTablesView({
         title="Review data & quarantine queue"
         description="Doubtful records are never silently deleted. Failing edits stay in Quarantine, duplicate IDs re-check automatically, and every action supports undo."
         actions={
-          canUndo ? (
-            <Button
-              variant="secondary"
-              onClick={onUndo}
-              title={lastUndoLabel ? `Undo: ${lastUndoLabel}` : 'Undo last review action'}
-            >
-              <Undo2 className="h-4 w-4 text-primary" aria-hidden="true" />
-              <span>Undo</span>
-              <span className="font-mono text-xs opacity-70">({undoCount})</span>
-            </Button>
-          ) : undefined
+          <div className="flex flex-wrap items-center gap-2">
+            {dirtyCount > 0 && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-primary/15 text-primary border border-primary/30 tabular-nums">
+                <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{dirtyCount} dirty edit{dirtyCount === 1 ? '' : 's'}</span>
+              </span>
+            )}
+            {canUndo && (
+              <Button
+                variant="secondary"
+                onClick={onUndo}
+                title={lastUndoLabel ? `Undo: ${lastUndoLabel}` : 'Undo last edit or review action'}
+              >
+                <Undo2 className="h-4 w-4 text-primary" aria-hidden="true" />
+                <span>Undo</span>
+                <span className="font-mono text-xs opacity-70">({undoCount})</span>
+              </Button>
+            )}
+            {canRedo && onRedo && (
+              <Button
+                variant="secondary"
+                onClick={onRedo}
+                title="Redo last reverted action"
+              >
+                <Redo2 className="h-4 w-4 text-primary" aria-hidden="true" />
+                <span>Redo</span>
+                {redoCount > 0 && (
+                  <span className="font-mono text-xs opacity-70">({redoCount})</span>
+                )}
+              </Button>
+            )}
+          </div>
         }
       />
 
@@ -1552,45 +1613,118 @@ export function DataTablesView({
                             </div>
                           </td>
                         {visibleHeaders.map((h) => {
+                          const isEditing = editingCell?.sourceRow === row.sourceRow && editingCell?.column === h;
+                          if (isEditing) {
+                            const colRule = schema.find((s) => s.column === h);
+                            const cellValidation = validateEditedCell(editCellValue, colRule?.expectedType);
+
+                            return (
+                              <td key={h} className="p-1 font-mono text-xs bg-primary/10 relative z-30 min-w-[140px]">
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    value={editCellValue}
+                                    onChange={(e) => setEditCellValue(e.target.value)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') {
+                                        handleCommitInlineEdit(row.sourceRow, h, row.cleanedValues[h] ?? '');
+                                      } else if (e.key === 'Escape') {
+                                        handleCancelInlineEdit();
+                                      }
+                                    }}
+                                    className="glass-subtle w-full rounded-md px-2 py-1 text-xs font-mono font-bold text-text border border-primary focus:outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    title="Save edit (Enter)"
+                                    onClick={() => handleCommitInlineEdit(row.sourceRow, h, row.cleanedValues[h] ?? '')}
+                                    className="p-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shrink-0"
+                                  >
+                                    <Check className="h-3 w-3" aria-hidden="true" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Cancel edit (Esc)"
+                                    onClick={handleCancelInlineEdit}
+                                    className="p-1 rounded bg-slate-200 dark:bg-slate-700 text-text cursor-pointer hover:bg-slate-300 shrink-0"
+                                  >
+                                    <X className="h-3 w-3" aria-hidden="true" />
+                                  </button>
+                                </div>
+                                {(cellValidation.hasFormulaWarning || !cellValidation.isValid) && (
+                                  <div className="absolute left-0 top-full mt-1 z-40 rounded-xl border border-border bg-surface-raised p-2 text-[11px] shadow-lg min-w-[180px] max-w-xs space-y-1 font-sans">
+                                    {cellValidation.hasFormulaWarning && (
+                                      <p className="text-amber-700 dark:text-amber-400 font-bold flex items-center gap-1">
+                                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                        <span>{cellValidation.formulaWarningMessage}</span>
+                                      </p>
+                                    )}
+                                    {!cellValidation.isValid && (
+                                      <p className="text-rose-700 dark:text-rose-400 font-bold flex items-center gap-1">
+                                        <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                        <span>{cellValidation.typeError}</span>
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                            );
+                          }
+
                           const cellDiff = rowDiff?.cells[h];
                           const status = cellDiff?.status ?? 'unchanged';
                           const isChanged = status !== 'unchanged';
                           return (
                             <td
                               key={h}
+                              onDoubleClick={() => handleStartInlineEdit(row.sourceRow, h, row.cleanedValues[h] ?? '')}
                               title={
                                 isChanged
-                                  ? `${cellDiff.before || '(empty)'} → ${cellDiff.after || '(empty)'}`
-                                  : undefined
+                                  ? `${cellDiff.before || '(empty)'} → ${cellDiff.after || '(empty)'} · Double-click to edit`
+                                  : 'Double-click to edit cell'
                               }
-                              className={`group relative ${cellPad} font-mono text-xs whitespace-nowrap ${DIFF_CELL_CLASS[status]}`}
+                              className={`group relative ${cellPad} font-mono text-xs whitespace-nowrap cursor-pointer ${DIFF_CELL_CLASS[status]}`}
                             >
-                              {isChanged ? (
+                              <div className="flex items-center justify-between gap-1.5">
+                                {isChanged ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDiffDrawerRow(row)}
+                                    className="inline-flex items-center gap-1 rounded-sm text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-focus-ring"
+                                  >
+                                    <span>
+                                      {row.cleanedValues[h] === '' ? (
+                                        <span className="italic opacity-60">(empty)</span>
+                                      ) : (
+                                        row.cleanedValues[h]
+                                      )}
+                                    </span>
+                                    <span className="pointer-events-none hidden group-hover:block group-focus-within:block absolute left-2 bottom-full mb-1 z-30 rounded-lg border border-border bg-surface-raised px-2 py-1 text-[11px] font-mono text-text shadow-md whitespace-nowrap">
+                                      <span className="text-text-muted">{cellDiff.before || '∅'}</span>{' '}
+                                      →{' '}
+                                      <span className="text-primary font-semibold">
+                                        {cellDiff.after || '∅'}
+                                      </span>
+                                    </span>
+                                  </button>
+                                ) : row.cleanedValues[h] === '' ? (
+                                  <span className="italic opacity-60">(empty)</span>
+                                ) : (
+                                  row.cleanedValues[h]
+                                )}
                                 <button
                                   type="button"
-                                  onClick={() => setDiffDrawerRow(row)}
-                                  className="inline-flex items-center gap-1 rounded-sm text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-focus-ring"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleStartInlineEdit(row.sourceRow, h, row.cleanedValues[h] ?? '');
+                                  }}
+                                  title="Edit cell (Double-click)"
+                                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 text-text-muted hover:text-text cursor-pointer transition-opacity"
                                 >
-                                  <span>
-                                    {row.cleanedValues[h] === '' ? (
-                                      <span className="italic opacity-60">(empty)</span>
-                                    ) : (
-                                      row.cleanedValues[h]
-                                    )}
-                                  </span>
-                                  <span className="pointer-events-none hidden group-hover:block group-focus-within:block absolute left-2 bottom-full mb-1 z-30 rounded-lg border border-border bg-surface-raised px-2 py-1 text-[11px] font-mono text-text shadow-md whitespace-nowrap">
-                                    <span className="text-text-muted">{cellDiff.before || '∅'}</span>{' '}
-                                    →{' '}
-                                    <span className="text-primary font-semibold">
-                                      {cellDiff.after || '∅'}
-                                    </span>
-                                  </span>
+                                  <Edit3 className="h-3 w-3" aria-hidden="true" />
                                 </button>
-                              ) : row.cleanedValues[h] === '' ? (
-                                <span className="italic opacity-60">(empty)</span>
-                              ) : (
-                                row.cleanedValues[h]
-                              )}
+                              </div>
                             </td>
                           );
                         })}
