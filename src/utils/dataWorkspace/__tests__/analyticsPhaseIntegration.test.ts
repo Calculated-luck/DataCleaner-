@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { createDataWorkspaceFacade } from '../index';
 import { executeRulesSafely } from '../../rulesEngine';
-import type { DataWorkspaceDatasetRef, ReadAuthContext } from '../../types/pipeline';
+import type { DataWorkspaceDatasetRef, ReadAuthContext } from '../types';
+
+import { computeSha256FromText } from '../../hash';
 
 function auth(tenantId = 'tenant-e2e'): ReadAuthContext {
   return {
@@ -14,24 +16,30 @@ function auth(tenantId = 'tenant-e2e'): ReadAuthContext {
 
 describe('Analytics Phase End-to-End Integration', () => {
   it('runs preserve upload -> execute rules -> compare datasets -> build charts -> generate insights -> profiling report', async () => {
+    const rawCsvText = 'id,email,score\n1,alice@example.com,85';
+    const sha = await computeSha256FromText(rawCsvText);
     const datasetRef: DataWorkspaceDatasetRef = {
       tenantId: 'tenant-e2e',
       datasetId: 'ds-e2e',
-      checksumSha256: 'e2e-sha',
+      checksumSha256: sha,
       headers: ['id', 'email', 'score'],
       rawRows: [
         { sourceRow: 1, values: { id: '1', email: 'alice@example.com', score: '85' } },
         { sourceRow: 2, values: { id: '2', email: 'invalid-email', score: 'abc' } },
         { sourceRow: 3, values: { id: '1', email: 'alice@example.com', score: '85' } }, // exact duplicate
       ],
-      preservedFileBytes: new TextEncoder().encode('id,email,score\n1,alice@example.com,85').buffer,
+      preservedFileBytes: new TextEncoder().encode(rawCsvText).buffer,
     };
 
     const facade = createDataWorkspaceFacade();
 
     // 1. Execute rules safely
-    const execRes = await executeRulesSafely(datasetRef, {
-      ruleConfigs: [],
+    const execRes = await executeRulesSafely({
+      rows: datasetRef.rawRows!,
+      headers: datasetRef.headers,
+      checksumSha256: datasetRef.checksumSha256,
+    }, {
+      rules: [],
       schemaRules: [
         { column: 'id', expectedType: 'integer', required: true, unique: true },
         { column: 'email', expectedType: 'email', required: true },
@@ -44,7 +52,7 @@ describe('Analytics Phase End-to-End Integration', () => {
         normalizeNullTokens: true,
         deduplicateExactRows: true,
       },
-    });
+    } as any);
 
     const cleanedDatasetRef: DataWorkspaceDatasetRef = {
       ...datasetRef,

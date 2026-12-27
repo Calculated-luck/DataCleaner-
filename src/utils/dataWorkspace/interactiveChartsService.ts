@@ -336,7 +336,7 @@ export async function buildInteractiveChartPayloads(
     } else if (cType === 'missingness_heatmap') {
       const mad: any = await analyzeMissingAndDuplicates(datasetRef, {
         authContext: options.authContext,
-        scopeView,
+        scopeView: scopeView as any,
       });
 
       if (mad.datasetMissingBreakdown.totalMissing === 0) {

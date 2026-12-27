@@ -72,6 +72,6 @@ describe('Dataset Comparison Service', () => {
       compareDatasets(baseRef, targetRef, {
         authContext: auth('tenant-a'),
       })
-    ).rejects.toThrow(/TENANT_MISMATCH/);
+    ).rejects.toMatchObject({ code: 'TENANT_MISMATCH' });
   });
 });

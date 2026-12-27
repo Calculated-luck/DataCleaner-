@@ -1,6 +1,5 @@
 import { computeSha256FromText } from '../hash';
 import { redactValue } from '../rulesEngine/piiRedactor';
-import { compareSchemas } from '../visualizationSelector';
 import {
   assertDatasetReadAccess,
   enforceTimeout,
@@ -22,6 +21,65 @@ import type {
   ColumnComparisonReportItem,
 } from './analyticsPhaseTypes';
 import type { RawRow } from '../../types/pipeline';
+export interface SchemaComparisonSummary {
+  status: 'match' | 'changed' | 'single_run' | 'none';
+  label: string;
+  detail: string;
+  totalDriftCount: number;
+  addedColumns: readonly string[];
+  removedColumns: readonly string[];
+  typeChangedColumns: readonly string[];
+  nullabilityChangedColumns: readonly string[];
+}
+
+export function compareSchemas(
+  baseline: { headers: readonly string[]; columnRules?: readonly any[] },
+  target: { headers: readonly string[]; columnRules?: readonly any[] }
+): SchemaComparisonSummary {
+  const baseHeaders = new Set(baseline.headers);
+  const targetHeaders = new Set(target.headers);
+  const addedColumns = target.headers.filter((h) => !baseHeaders.has(h));
+  const removedColumns = baseline.headers.filter((h) => !targetHeaders.has(h));
+
+  const baseRules = new Map((baseline.columnRules || []).map((r: any) => [r.column, r]));
+  const targetRules = new Map((target.columnRules || []).map((r: any) => [r.column, r]));
+
+  const typeChangedColumns: string[] = [];
+  const nullabilityChangedColumns: string[] = [];
+
+  for (const h of baseline.headers) {
+    if (targetHeaders.has(h)) {
+      const bRule = baseRules.get(h);
+      const tRule = targetRules.get(h);
+      if (bRule && tRule) {
+        if (bRule.expectedType && tRule.expectedType && bRule.expectedType !== tRule.expectedType) {
+          typeChangedColumns.push(h);
+        }
+        if (bRule.required !== undefined && tRule.required !== undefined && bRule.required !== tRule.required) {
+          nullabilityChangedColumns.push(h);
+        }
+      }
+    }
+  }
+
+  const totalDriftCount = addedColumns.length + removedColumns.length + typeChangedColumns.length + nullabilityChangedColumns.length;
+  const status: 'match' | 'changed' | 'none' = totalDriftCount === 0 ? 'match' : 'changed';
+  const label = totalDriftCount === 0 ? 'Schema Match' : `${totalDriftCount} Schema Differences`;
+  const detail = totalDriftCount === 0
+    ? 'Baseline and target schemas match identically.'
+    : `Drift detected: ${addedColumns.length} added, ${removedColumns.length} removed, ${typeChangedColumns.length} type changed, ${nullabilityChangedColumns.length} nullability changed.`;
+
+  return {
+    status,
+    label,
+    detail,
+    totalDriftCount,
+    addedColumns,
+    removedColumns,
+    typeChangedColumns,
+    nullabilityChangedColumns,
+  };
+}
 
 const comparisonCache = createQualityCacheService<DatasetComparisonReport>();
 
@@ -275,11 +333,11 @@ export async function compareDatasets(
   enforceTimeout(deadlineMs, signal, 'duplicate and quality delta calculation');
   const baseMad: any = await analyzeMissingAndDuplicates(baselineDatasetRef, {
     authContext: options.authContext,
-    scopeView: baselineScopeView,
+    scopeView: baselineScopeView as any,
   });
   const targetMad: any = await analyzeMissingAndDuplicates(targetDatasetRef, {
     authContext: options.authContext,
-    scopeView: targetScopeView,
+    scopeView: targetScopeView as any,
   });
 
   const duplicateShift: DuplicateShiftSummary = {
@@ -292,9 +350,9 @@ export async function compareDatasets(
   };
 
   // Column comparison item metrics
-  const targetColsMap = new Map(targetMad.missingByColumn.map((m: any) => [m.columnName, m]));
+  const targetColsMap = new Map<string, any>(targetMad.missingByColumn.map((m: any) => [m.columnName, m]));
   const columnComparison: ColumnComparisonReportItem[] = baseMad.missingByColumn.map((bCol: any) => {
-    const tCol = targetColsMap.get(bCol.columnName);
+    const tCol: any = targetColsMap.get(bCol.columnName);
     const targetNullRate = tCol ? tCol.breakdown.missingRate : 0;
     const targetTrueNulls = tCol ? tCol.breakdown.trueNulls : 0;
     return {
@@ -309,7 +367,7 @@ export async function compareDatasets(
   });
 
   for (const addedCol of addedColumns) {
-    const tCol = targetColsMap.get(addedCol);
+    const tCol: any = targetColsMap.get(addedCol);
     columnComparison.push({
       columnName: addedCol,
       status: 'added',
@@ -326,11 +384,11 @@ export async function compareDatasets(
   try {
     const baseScore = await computeDataQualityScore(baselineDatasetRef, {
       authContext: options.authContext,
-      scopeView: baselineScopeView,
+      scopeView: baselineScopeView as any,
     });
     const targetScore = await computeDataQualityScore(targetDatasetRef, {
       authContext: options.authContext,
-      scopeView: targetScopeView,
+      scopeView: targetScopeView as any,
     });
 
     if (!baseScore.notModified && !targetScore.notModified) {

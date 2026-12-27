@@ -72,7 +72,7 @@ export async function generateProfilingReport(
 
   const checksumSha256 = resolveDatasetChecksum(datasetRef);
   const datasetId = resolveDatasetId(datasetRef);
-  const scopeView = options.scopeView ?? 'current_cleaned';
+  const scopeView: any = options.scopeView ?? 'current_cleaned';
   const ruleSetVersion = datasetRef.ruleSetVersion || 'v1.0.0';
   const runId = datasetRef.executionResult?.runId || 'no-run';
   const schemaVersion = datasetRef.schemaContext?.schemaVersion || 'v1.0.0';
@@ -102,7 +102,6 @@ export async function generateProfilingReport(
   }
 
   enforceTimeout(deadlineMs, signal, 'computing underlying reports');
-  const scopeView: any = options.scopeView ?? 'current_cleaned';
   const stats = await computeDatasetStatistics(datasetRef, { authContext: options.authContext, scopeView });
   const profiles = await profileDatasetColumns(datasetRef, { authContext: options.authContext, scopeView });
   const issues = await buildIssueAnnotations(datasetRef, { authContext: options.authContext, scopeView });

@@ -50,17 +50,17 @@ describe('Profiling Report Service & TTL Artifacts', () => {
     const fetched = await getProfilingReport(report.reportId, auth());
     expect(fetched.reportId).toBe(report.reportId);
 
-    // Cleanup expired (simulating expired with 0 ttlMs)
+    // Cleanup expired (simulating expired with -1 ttlMs)
     const { report: expiredRep } = await generateProfilingReport(datasetRef, {
       authContext: auth(),
       ttlMs: -1, // already expired
       forceRegenerate: true,
     });
 
-    const cleanup = cleanupExpiredProfilingArtifacts(Date.now());
-    expect(cleanup.removedCount).toBeGreaterThan(0);
-
     // Fetching expired report throws ARTIFACT_EXPIRED
     await expect(getProfilingReport(expiredRep.reportId, auth())).rejects.toThrow(/ARTIFACT_EXPIRED/);
+
+    const cleanup = cleanupExpiredProfilingArtifacts(Date.now());
+    expect(cleanup.removedCount).toBeGreaterThan(0);
   });
 });

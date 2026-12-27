@@ -89,7 +89,7 @@ export async function generateAiDataInsights(
     }
   }
 
-  const redactedColumns = profile.columns.map((c) => {
+  const redactedColumns = (profile.columns || []).map((c: any) => {
     const redacted = redactValue(c.columnName, c.columnName, (options as any).redactionPolicy).value;
     return redacted;
   });
@@ -103,9 +103,9 @@ export async function generateAiDataInsights(
     qualityGrade: quality.notModified ? 'U' : quality.grade,
     columnNamesMasked: redactedColumns,
     aggregateMetrics: {
-      totalMissingCells: mad.datasetMissingBreakdown.totalMissing,
-      exactDuplicateRows: mad.exactRowDuplicates.duplicateRowCount,
-      anomalyCount: profile.summary.anomalyCount,
+      totalMissingCells: mad.datasetMissingBreakdown?.totalMissing ?? 0,
+      exactDuplicateRows: mad.exactRowDuplicates?.duplicateRowCount ?? 0,
+      anomalyCount: profile.issueRollup?.totalIssues ?? 0,
     },
     metricRegistrySummary: Array.from(metricRegistry.values()).map((m) => ({
       metricId: m.metricId,

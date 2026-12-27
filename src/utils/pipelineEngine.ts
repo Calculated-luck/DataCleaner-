@@ -99,11 +99,28 @@ import {
   getQualityScoreHistory,
   recordQualityScoreHistory,
   compareCleanedDataState,
+  compareDatasets,
+  buildInteractiveChartPayloads,
+  generateAiDataInsights,
+  generateProfilingReport,
+  getProfilingReport,
+  listProfilingReports,
+  cleanupExpiredProfilingArtifacts,
   type QualityAnalysisOptions,
   type MissingAndDuplicateResponse,
   type DataQualityScoreResponse,
   type CleanedStateComparisonResponse,
   type QualityScoreHistoryEntry,
+  type DatasetComparisonOptions,
+  type DatasetComparisonResponse,
+  type InteractiveChartsOptions,
+  type InteractiveChartsResponse,
+  type AiDataInsightsOptions,
+  type AiDataInsightsResult,
+  type ProfilingReportOptions,
+  type ProfilingReportEnvelope,
+  type ProfilingReportArtifact,
+  type ArtifactCleanupResult,
 } from './dataWorkspace';
 
 const NULL_TOKENS = new Set(['null', 'n/a', 'na', 'none', 'nil', 'nan', '??', '?', '--', 'missing', 'undefined']);
@@ -2790,5 +2807,75 @@ export async function compareWorkspaceCleanedState(
   options: QualityAnalysisOptions
 ): Promise<CleanedStateComparisonResponse> {
   return compareCleanedDataState(datasetRef, options);
+}
+
+/**
+ * Thin typed adapter for cross-dataset, cross-upload, and run-vs-run comparison.
+ */
+export async function compareWorkspaceDatasets(
+  baselineDatasetRef: DataWorkspaceDatasetRef,
+  targetDatasetRef: DataWorkspaceDatasetRef,
+  options: DatasetComparisonOptions
+): Promise<DatasetComparisonResponse> {
+  return compareDatasets(baselineDatasetRef, targetDatasetRef, options);
+}
+
+/**
+ * Thin typed adapter for pre-aggregated interactive chart series payloads and drill-down tokens.
+ */
+export async function buildWorkspaceInteractiveCharts(
+  datasetRef: DataWorkspaceDatasetRef,
+  options: InteractiveChartsOptions
+): Promise<InteractiveChartsResponse> {
+  return buildInteractiveChartPayloads(datasetRef, options);
+}
+
+/**
+ * Thin typed adapter for grounded, PII-safe AI and heuristic data insights.
+ */
+export async function generateWorkspaceAiDataInsights(
+  datasetRef: DataWorkspaceDatasetRef,
+  options: AiDataInsightsOptions
+): Promise<AiDataInsightsResult> {
+  return generateAiDataInsights(datasetRef, options);
+}
+
+/**
+ * Thin typed adapter for generating versioned, idempotent profiling report envelopes and artifacts.
+ */
+export async function generateWorkspaceProfilingReport(
+  datasetRef: DataWorkspaceDatasetRef,
+  options: ProfilingReportOptions
+): Promise<{ report: ProfilingReportEnvelope; artifacts: readonly ProfilingReportArtifact[] }> {
+  return generateProfilingReport(datasetRef, options);
+}
+
+/**
+ * Thin typed adapter for retrieving a non-expired profiling report by ID.
+ */
+export async function getWorkspaceProfilingReport(
+  reportId: string,
+  authContext: any
+): Promise<ProfilingReportEnvelope> {
+  return getProfilingReport(reportId, authContext);
+}
+
+/**
+ * Thin typed adapter for listing active profiling reports within a tenant scope.
+ */
+export async function listWorkspaceProfilingReports(
+  scope: { tenantId: string; datasetId?: string },
+  authContext: any
+): Promise<readonly ProfilingReportEnvelope[]> {
+  return listProfilingReports(scope, authContext);
+}
+
+/**
+ * Thin typed adapter for cleaning up expired temporary profiling artifacts.
+ */
+export function cleanupExpiredWorkspaceProfilingArtifacts(
+  nowMs = Date.now()
+): ArtifactCleanupResult {
+  return cleanupExpiredProfilingArtifacts(nowMs);
 }
 
