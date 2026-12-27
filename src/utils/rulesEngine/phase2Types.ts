@@ -301,7 +301,8 @@ export type RuleEngineAuditEventType =
   | 'custom_rule_created'
   | 'history_undo_compensated'
   | 'recommendations_generated'
-  | 'recommendations_applied';
+  | 'recommendations_applied'
+  | 'workspace_access_denied';
 
 export interface RuleEngineAuditEvent {
   auditId: string;

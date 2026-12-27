@@ -61,6 +61,21 @@ import {
   type UndoRuleRunRequest,
   type UndoRuleRunResult,
 } from './rulesEngine';
+import {
+  computeDatasetStatistics,
+  getDataDashboardSummary,
+  queryDatasetTable,
+  sliceDatasetRows,
+  type BoundedSliceOptions,
+  type BoundedSliceResult,
+  type DashboardReadOptions,
+  type DataDashboardResponse,
+  type DatasetStatisticsOptions,
+  type DatasetStatisticsReport,
+  type DataWorkspaceDatasetRef,
+  type TableQueryParams,
+  type TableQueryResult,
+} from './dataWorkspace';
 
 const NULL_TOKENS = new Set(['null', 'n/a', 'na', 'none', 'nil', 'nan', '??', '?', '--', 'missing', 'undefined']);
 
@@ -2537,6 +2552,104 @@ export async function undoPipelineRuleRun(
 ): Promise<UndoRuleRunResult> {
   return historyService.undoRuleRun(request);
 }
+
+/**
+ * Thin typed adapter aggregating CleanData's Data Dashboard read model
+ * without mutating preserved source records or UI state.
+ */
+export async function getWorkspaceDashboardSummary(
+  dataset: PreservedDataset,
+  rules: CleaningRuleConfig | null | undefined,
+  schema: readonly ColumnSchemaRule[],
+  options: DashboardReadOptions & Omit<DataWorkspaceDatasetRef, 'dataset' | 'cleaningRules' | 'schemaRules'>
+): Promise<DataDashboardResponse> {
+  const {
+    rawRows,
+    headers,
+    checksumSha256,
+    processedRows,
+    executionResult,
+    ruleConfigs,
+    schemaContext,
+    beforeProfile,
+    afterProfile,
+    preservedMetadata,
+    preservedFileBytes,
+    latestRun,
+    previousRun,
+    scope,
+    tenantId,
+    datasetId,
+    ownerId,
+    allowedRoles,
+    ruleSetVersion,
+    rowNotes,
+    ...readOpts
+  } = options;
+
+  return getDataDashboardSummary(
+    {
+      dataset,
+      rawRows,
+      headers,
+      checksumSha256,
+      processedRows,
+      executionResult,
+      cleaningRules: rules ?? null,
+      ruleConfigs,
+      schemaRules: schema,
+      schemaContext,
+      beforeProfile,
+      afterProfile,
+      preservedMetadata,
+      preservedFileBytes,
+      latestRun,
+      previousRun,
+      scope,
+      tenantId,
+      datasetId,
+      ownerId,
+      allowedRoles,
+      ruleSetVersion,
+      rowNotes,
+    },
+    readOpts
+  );
+}
+
+/**
+ * Thin typed adapter computing read-only Dataset & Column Statistics
+ * across preserved, cleaned, or quarantined scoped views.
+ */
+export async function computeWorkspaceDatasetStatistics(
+  datasetRef: DataWorkspaceDatasetRef,
+  options: DatasetStatisticsOptions
+): Promise<DatasetStatisticsReport> {
+  return computeDatasetStatistics(datasetRef, options);
+}
+
+/**
+ * Thin typed adapter querying CleanData's Interactive Data Table read model
+ * with strict access checks, parameterized filters, sorting, and cursor pagination.
+ */
+export async function queryWorkspaceDatasetTable(
+  datasetRef: DataWorkspaceDatasetRef,
+  params: TableQueryParams
+): Promise<TableQueryResult> {
+  return queryDatasetTable(datasetRef, params);
+}
+
+/**
+ * Thin typed adapter returning a bounded, formula-safe row slice for copy/export flows.
+ */
+export async function sliceWorkspaceDatasetRows(
+  datasetRef: DataWorkspaceDatasetRef,
+  params: TableQueryParams,
+  sliceOptions: BoundedSliceOptions = {}
+): Promise<BoundedSliceResult> {
+  return sliceDatasetRows(datasetRef, params, sliceOptions);
+}
+
 
 
 
