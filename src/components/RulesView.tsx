@@ -1,13 +1,17 @@
 import { useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   BookmarkPlus,
+  CheckCircle2,
   Download,
   GitCompareArrows,
   Play,
   RotateCcw,
+  ShieldCheck,
   Trash2,
   Upload,
+  XCircle,
 } from 'lucide-react';
 import type {
   CleaningRuleConfig,
@@ -17,8 +21,16 @@ import type {
   RuleRecipePreset,
 } from '../types/pipeline';
 import type { UseDataWorkspaceReturn } from '../hooks/useDataWorkspace';
-import { RecommendationsAndInsightsPanel } from './workspace/RecommendationsAndInsightsPanel';
 import { triggerDownload } from '../utils/fileParser';
+import { shortHash } from '../utils/hash';
+import {
+  buildRecipeFileName,
+  exportCleaningRecipe,
+  importCleaningRecipe,
+  type RecipeImportPlan,
+  serializeCleaningRecipe,
+} from '../utils/recipeBundle';
+import { AccessibleModal } from './workspace/WorkspacePrimitives';
 import { Button, PageHeader } from './ui';
 
 interface RulesViewProps {
@@ -154,32 +166,42 @@ export function RulesView({
   onImportRecipeJson,
 }: RulesViewProps) {
   const [presetName, setPresetName] = useState('');
+  const [importPlan, setImportPlan] = useState<RecipeImportPlan | null>(null);
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const importRef = useRef<HTMLInputElement | null>(null);
 
-  const handleExportRecipe = () => {
-    const recipe: RuleRecipePreset = {
-      id: `recipe-${Date.now()}`,
-      name: rules.label || rules.version,
-      savedAt: new Date().toISOString(),
-      rules,
-      schema,
-    };
+  const handleExportRecipe = async () => {
+    const bundle = await exportCleaningRecipe(rules, schema, {
+      name: presetName.trim() || rules.label || rules.version,
+      description: 'Portable CleanData rule & schema bundle (zero raw rows or PII).',
+      tags: [rules.dateDisambiguation, rules.autoFixOcrDigits ? 'ocr-autofix' : 'safe-quarantine'],
+    });
     triggerDownload(
-      JSON.stringify(recipe, null, 2),
-      `cleandata_recipe_${rules.version.replace(/[^a-zA-Z0-9._-]/g, '_')}.json`,
+      serializeCleaningRecipe(bundle),
+      buildRecipeFileName(bundle),
       'application/json;charset=utf-8'
     );
   };
 
   const handleImportFile = async (file: File) => {
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as RuleRecipePreset;
-      if (parsed && parsed.rules && typeof parsed.rules.version === 'string') {
-        onImportRecipeJson(parsed);
-      }
-    } catch {
-      // ignore invalid JSON silently
+    const text = await file.text();
+    const activeSchemaContext = {
+      schemaVersion: rules.version || 'v1.0.0',
+      columns: headers.map((column) => ({
+        column,
+        dataType: schema.find((s) => s.column === column)?.expectedType ?? 'string',
+      })),
+    };
+    const plan = await importCleaningRecipe(text, activeSchemaContext);
+    setImportPlan(plan);
+    setIsImportModalOpen(true);
+  };
+
+  const handleConfirmImport = () => {
+    if (importPlan?.valid && importPlan.suggestedPreset) {
+      onImportRecipeJson(importPlan.suggestedPreset);
+      setIsImportModalOpen(false);
+      setImportPlan(null);
     }
   };
 
@@ -406,15 +428,15 @@ export function RulesView({
               className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >
               <Upload className="h-4 w-4" aria-hidden="true" />
-              Import JSON
+              Import Recipe
             </button>
             <button
               type="button"
-              onClick={handleExportRecipe}
+              onClick={() => void handleExportRecipe()}
               className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
-              Export JSON
+              Export Recipe
             </button>
           </div>
         </div>
@@ -504,6 +526,164 @@ export function RulesView({
           </button>
         </section>
       )}
+
+      {/* Accessible Recipe Compatibility Preview Modal */}
+      <AccessibleModal
+        isOpen={isImportModalOpen}
+        onClose={() => {
+          setIsImportModalOpen(false);
+          setImportPlan(null);
+        }}
+        title="Recipe Import Compatibility Preview"
+        description="Review structural validation, SHA-256 recipe checksum, and column compatibility before applying."
+        maxWidthClass="max-w-2xl"
+        footer={
+          <div className="flex items-center justify-between w-full gap-3">
+            <span className="text-xs text-slate-600 dark:text-slate-400">
+              {importPlan?.valid
+                ? 'Safe to apply — original data stays immutable.'
+                : 'Blocked — resolve validation errors before applying.'}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsImportModalOpen(false);
+                  setImportPlan(null);
+                }}
+                className="rounded-xl border border-slate-300 dark:border-slate-700 px-3.5 py-2 text-xs font-bold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!importPlan?.canApply}
+                onClick={handleConfirmImport}
+                className={`rounded-xl px-4 py-2 text-xs font-bold text-white cursor-pointer ${
+                  importPlan?.canApply
+                    ? 'bg-teal-600 hover:bg-teal-700'
+                    : 'bg-slate-400 cursor-not-allowed opacity-60'
+                }`}
+              >
+                Apply recipe
+              </button>
+            </div>
+          </div>
+        }
+      >
+        {importPlan && (
+          <div className="space-y-4 text-xs sm:text-sm">
+            {/* Checksum & Status Strip */}
+            <div
+              className={`rounded-2xl border p-3.5 flex flex-wrap items-center justify-between gap-2 ${
+                importPlan.valid
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-950 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-200'
+                  : 'border-rose-300 bg-rose-50 text-rose-950 dark:border-rose-700 dark:bg-rose-950/40 dark:text-rose-200'
+              }`}
+            >
+              <div className="flex items-center gap-2 font-bold">
+                {importPlan.valid ? (
+                  <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <XCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                )}
+                <span>
+                  {importPlan.valid
+                    ? `Ready to import: ${importPlan.bundle?.metadata.name ?? 'Recipe'}`
+                    : 'Recipe rejected by safety validator'}
+                </span>
+              </div>
+              <span className="font-mono text-xs font-semibold">
+                Checksum: {importPlan.checksumStatus}
+                {importPlan.computedChecksum ? ` (${shortHash(importPlan.computedChecksum, 8, 6)})` : ''}
+              </span>
+            </div>
+
+            {/* Blocking Errors */}
+            {importPlan.errors.length > 0 && (
+              <div className="rounded-2xl border border-rose-300 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/30 p-3.5 space-y-1.5">
+                <p className="text-xs font-bold text-rose-900 dark:text-rose-200 flex items-center gap-1.5">
+                  <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Validation errors ({importPlan.errors.length})</span>
+                </p>
+                <ul className="list-disc list-inside text-xs text-rose-800 dark:text-rose-300 space-y-1">
+                  {importPlan.errors.map((err, i) => (
+                    <li key={i}>{err}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Rejected Unsafe Rules */}
+            {importPlan.rejectedRules.length > 0 && (
+              <div className="rounded-2xl border border-rose-300 dark:border-rose-800 p-3.5 space-y-2">
+                <p className="text-xs font-bold text-rose-900 dark:text-rose-200">
+                  Rejected unsafe/invalid rules ({importPlan.rejectedRules.length})
+                </p>
+                {importPlan.rejectedRules.map((rr, i) => (
+                  <div key={i} className="text-xs text-slate-700 dark:text-slate-300">
+                    <span className="font-mono font-bold">{rr.ruleId}</span>: {rr.reasons.join('; ')}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Warnings */}
+            {importPlan.warnings.length > 0 && (
+              <div className="rounded-2xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-3.5 space-y-1">
+                <p className="text-xs font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                  <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Compatibility notices</span>
+                </p>
+                <ul className="list-disc list-inside text-xs text-amber-800 dark:text-amber-300 space-y-0.5">
+                  {importPlan.warnings.map((w, i) => (
+                    <li key={i}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Column Compatibility Breakdown */}
+            <div className="grid sm:grid-cols-3 gap-3 text-xs">
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3 space-y-1.5">
+                <p className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1">
+                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Matched ({importPlan.compatibility.matchedColumns.length})</span>
+                </p>
+                <p className="font-mono text-slate-600 dark:text-slate-400 break-words">
+                  {importPlan.compatibility.matchedColumns.length > 0
+                    ? importPlan.compatibility.matchedColumns.map((c) => c.column).join(', ')
+                    : 'None'}
+                </p>
+              </div>
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3 space-y-1.5">
+                <p className="font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1">
+                  <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Missing ({importPlan.compatibility.missingColumns.length})</span>
+                </p>
+                <p className="font-mono text-slate-600 dark:text-slate-400 break-words">
+                  {importPlan.compatibility.missingColumns.length > 0
+                    ? importPlan.compatibility.missingColumns.map((c) => c.column).join(', ')
+                    : 'None'}
+                </p>
+              </div>
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3 space-y-1.5">
+                <p className="font-bold text-rose-800 dark:text-rose-300 flex items-center gap-1">
+                  <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Type mismatch ({importPlan.compatibility.typeMismatchedColumns.length})</span>
+                </p>
+                <p className="font-mono text-slate-600 dark:text-slate-400 break-words">
+                  {importPlan.compatibility.typeMismatchedColumns.length > 0
+                    ? importPlan.compatibility.typeMismatchedColumns
+                        .map((c) => `${c.column} (${c.expectedType} vs ${c.activeType})`)
+                        .join(', ')
+                    : 'None'}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+      </AccessibleModal>
     </div>
   );
 }

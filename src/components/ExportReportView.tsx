@@ -1,5 +1,16 @@
 import { useMemo, useState } from 'react';
-import { Check, Copy, Download, FileJson, FileSpreadsheet, FileText, Lock, Printer } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Download,
+  FileJson,
+  FileSpreadsheet,
+  FileText,
+  Lock,
+  Printer,
+  ShieldAlert,
+  ShieldCheck,
+} from 'lucide-react';
 import type {
   AuditEvent,
   PipelineRunSummary,
@@ -8,16 +19,23 @@ import type {
 } from '../types/pipeline';
 import {
   buildMarkdownQualityReport,
-  buildPrintableHtmlReport,
   exportAuditEventsToCsv,
-  exportRowsToCsv,
   exportRowsToXlsx,
   formatBytes,
   triggerDownload,
 } from '../utils/fileParser';
 import { sanitizeDownloadBaseName } from '../utils/fileValidation';
-import { shortHash } from '../utils/hash';
+import {
+  buildSafePrintableHtmlReport,
+  type CsvDelimiter,
+  type CsvQuoteMode,
+  exportDatasetWithOptions,
+  type ExportFormat,
+  generateVerificationManifest,
+} from '../utils/formulaSafeExporter';
+import { computeSha256FromText, shortHash } from '../utils/hash';
 import { PreservedOriginalsList } from './PreservedOriginalsList';
+import { ReceiptVerifierPanel } from './ReceiptVerifierPanel';
 import { Button, PageHeader } from './ui';
 
 interface ExportReportViewProps {
@@ -41,6 +59,13 @@ export function ExportReportView({
 }: ExportReportViewProps) {
   const baseName = sanitizeDownloadBaseName(dataset.fileName);
   const [copiedId, setCopiedId] = useState<'csv' | 'md' | null>(null);
+
+  // Formula-safe multi-format export controls
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('csv');
+  const [delimiter, setDelimiter] = useState<CsvDelimiter>(',');
+  const [quoteMode, setQuoteMode] = useState<CsvQuoteMode>('minimal');
+  const [includeBom, setIncludeBom] = useState<boolean>(true);
+  const [formulaSafe, setFormulaSafe] = useState<boolean>(true);
 
   const copyText = async (text: string, id: 'csv' | 'md', label: string) => {
     try {
@@ -88,15 +113,32 @@ export function ExportReportView({
     [quarantinedRows]
   );
 
+  // Live computed export payload, sanitized count & 5-row preview
+  const cleanedExport = useMemo(
+    () =>
+      exportDatasetWithOptions(cleanedHeaders, cleanedRecords, {
+        format: exportFormat,
+        delimiter,
+        quoteMode,
+        includeBom,
+        formulaSafe,
+        previewRowLimit: 5,
+      }),
+    [cleanedHeaders, cleanedRecords, exportFormat, delimiter, quoteMode, includeBom, formulaSafe]
+  );
+
   const markdownPreview = useMemo(
     () => buildMarkdownQualityReport(dataset, run, processedRows, auditEvents),
     [dataset, run, processedRows, auditEvents]
   );
 
-  const handleDownloadCleanedCsv = () => {
-    const csv = exportRowsToCsv(cleanedHeaders, cleanedRecords);
-    triggerDownload(csv, `${baseName}_cleaned.csv`, 'text/csv;charset=utf-8');
-    onNotify(`Downloaded ${baseName}_cleaned.csv (${cleanedRows.length} rows).`);
+  const cleanedOutputFileName = `${baseName}_cleaned.${cleanedExport.extension}`;
+
+  const handleDownloadConfiguredCleaned = () => {
+    triggerDownload(cleanedExport.content, cleanedOutputFileName, cleanedExport.mimeType);
+    onNotify(
+      `Downloaded ${cleanedOutputFileName} (${cleanedRows.length} rows, ${cleanedExport.sanitizedCellCount} formula cell${cleanedExport.sanitizedCellCount === 1 ? '' : 's'} sanitized).`
+    );
   };
 
   const handleDownloadCleanedXlsx = () => {
@@ -104,10 +146,17 @@ export function ExportReportView({
     onNotify(`Downloaded ${baseName}_cleaned.xlsx (${cleanedRows.length} rows).`);
   };
 
-  const handleDownloadQuarantineCsv = () => {
-    const csv = exportRowsToCsv(quarantineHeaders, quarantineRecords);
-    triggerDownload(csv, `${baseName}_quarantine.csv`, 'text/csv;charset=utf-8');
-    onNotify(`Downloaded ${baseName}_quarantine.csv (${quarantinedRows.length} rows).`);
+  const handleDownloadQuarantineExport = () => {
+    const qExp = exportDatasetWithOptions(quarantineHeaders, quarantineRecords, {
+      format: exportFormat,
+      delimiter,
+      quoteMode,
+      includeBom,
+      formulaSafe,
+    });
+    const fileName = `${baseName}_quarantine.${qExp.extension}`;
+    triggerDownload(qExp.content, fileName, qExp.mimeType);
+    onNotify(`Downloaded ${fileName} (${quarantinedRows.length} rows).`);
   };
 
   const handleDownloadQuarantineXlsx = () => {
@@ -134,25 +183,21 @@ export function ExportReportView({
     onNotify(`Downloaded preserved original copy (${shortHash(dataset.sha256, 8, 6)}).`);
   };
 
-  const handleDownloadManifestJson = () => {
-    const manifest = {
-      generatedBy: 'CleanData',
-      source: {
-        fileName: dataset.fileName,
-        sizeBytes: dataset.fileSizeBytes,
-        sheetName: dataset.sheetName,
-        sha256: dataset.sha256,
-        uploadedAt: dataset.uploadedAt,
-      },
-      runSummary: run,
-      auditEvents,
-    };
+  const handleDownloadVerificationManifest = async () => {
+    const manifest = await generateVerificationManifest({
+      dataset,
+      run,
+      exportResult: cleanedExport,
+      outputFileName: cleanedOutputFileName,
+    });
     triggerDownload(
       JSON.stringify(manifest, null, 2),
-      `${baseName}_provenance_manifest.json`,
+      `verification-manifest.json`,
       'application/json;charset=utf-8'
     );
-    onNotify(`Downloaded provenance manifest JSON.`);
+    onNotify(
+      `Downloaded verification-manifest.json (Output SHA-256: ${shortHash(manifest.output.checksumSha256, 8, 6)}).`
+    );
   };
 
   const handleDownloadMarkdown = () => {
@@ -160,10 +205,16 @@ export function ExportReportView({
     onNotify(`Downloaded Markdown quality report.`);
   };
 
-  const handleDownloadHtmlReport = () => {
-    const html = buildPrintableHtmlReport(dataset, run, processedRows, auditEvents);
-    triggerDownload(html, `${baseName}_quality_report.html`, 'text/html;charset=utf-8');
-    onNotify(`Downloaded standalone HTML quality report.`);
+  const handleDownloadHtmlReport = async () => {
+    const outputSha256 = await computeSha256FromText(cleanedExport.content);
+    const html = buildSafePrintableHtmlReport(dataset, run, processedRows, auditEvents, {
+      sanitizedCellCount: cleanedExport.sanitizedCellCount,
+      formulaSafeEnabled: formulaSafe,
+      outputSha256,
+      exportFormat,
+    });
+    triggerDownload(html, `${baseName}_audit_report.html`, 'text/html;charset=utf-8');
+    onNotify(`Downloaded XSS-safe printable HTML audit report.`);
   };
 
   return (
@@ -171,7 +222,7 @@ export function ExportReportView({
       <PageHeader
         className="no-print"
         title="Export trustworthy outputs"
-        description="Export cleaned data, quarantined rows with reason codes, audit logs, and verifiable quality reports."
+        description="Export formula-safe cleaned data, quarantined rows, verification manifests, and printable HTML audit reports."
         actions={
           <Button variant="secondary" onClick={() => window.print()}>
             <Printer className="h-4 w-4" aria-hidden="true" />
@@ -179,6 +230,156 @@ export function ExportReportView({
           </Button>
         }
       />
+
+      {/* Formula-Safe Multi-Format Export Controls + 5-Row Preview */}
+      <section className="glass-panel rounded-3xl p-6 sm:p-8 space-y-5 no-print">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
+              Formula-safe export settings
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              Applies to cleaned and quarantine downloads. Neutralizes leading <span className="font-mono">= + - @ \t \r</span> spreadsheet formula vectors.
+            </p>
+          </div>
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold tabular-nums ${
+              formulaSafe
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-200'
+                : 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200'
+            }`}
+          >
+            {formulaSafe ? (
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>
+              {formulaSafe
+                ? `${cleanedExport.sanitizedCellCount} formula cell${cleanedExport.sanitizedCellCount === 1 ? '' : 's'} sanitized`
+                : 'Formula escaping OFF'}
+            </span>
+          </span>
+        </div>
+
+        <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+          {/* Format */}
+          <label className="space-y-1">
+            <span className="text-xs font-bold text-slate-700 dark:text-slate-200">Format</span>
+            <select
+              value={exportFormat}
+              onChange={(e) => setExportFormat(e.target.value as ExportFormat)}
+              className="glass-subtle w-full rounded-xl px-3 py-2 text-sm font-semibold text-slate-950 dark:text-white focus:outline-2 focus:outline-teal-500"
+            >
+              <option value="csv" className="bg-white dark:bg-slate-900">CSV (.csv)</option>
+              <option value="tsv" className="bg-white dark:bg-slate-900">TSV (.tsv)</option>
+              <option value="json" className="bg-white dark:bg-slate-900">JSON array (.json)</option>
+              <option value="ndjson" className="bg-white dark:bg-slate-900">NDJSON (.ndjson)</option>
+            </select>
+          </label>
+
+          {/* Delimiter (CSV only) */}
+          <label className="space-y-1">
+            <span className="text-xs font-bold text-slate-700 dark:text-slate-200">Delimiter</span>
+            <select
+              value={exportFormat === 'tsv' ? '\t' : delimiter}
+              disabled={exportFormat !== 'csv'}
+              onChange={(e) => setDelimiter(e.target.value as CsvDelimiter)}
+              className="glass-subtle w-full rounded-xl px-3 py-2 text-sm font-semibold text-slate-950 dark:text-white disabled:opacity-50 focus:outline-2 focus:outline-teal-500"
+            >
+              <option value="," className="bg-white dark:bg-slate-900">Comma (,)</option>
+              <option value=";" className="bg-white dark:bg-slate-900">Semicolon (;)</option>
+              <option value={'\t'} className="bg-white dark:bg-slate-900">Tab (\t)</option>
+            </select>
+          </label>
+
+          {/* Quote Mode */}
+          <label className="space-y-1">
+            <span className="text-xs font-bold text-slate-700 dark:text-slate-200">Quote mode</span>
+            <select
+              value={quoteMode}
+              disabled={exportFormat !== 'csv' && exportFormat !== 'tsv'}
+              onChange={(e) => setQuoteMode(e.target.value as CsvQuoteMode)}
+              className="glass-subtle w-full rounded-xl px-3 py-2 text-sm font-semibold text-slate-950 dark:text-white disabled:opacity-50 focus:outline-2 focus:outline-teal-500"
+            >
+              <option value="minimal" className="bg-white dark:bg-slate-900">Minimal</option>
+              <option value="all" className="bg-white dark:bg-slate-900">Quote all</option>
+              <option value="nonnumeric" className="bg-white dark:bg-slate-900">Non-numeric</option>
+            </select>
+          </label>
+
+          {/* UTF-8 BOM */}
+          <label className="glass-subtle rounded-xl px-3.5 py-2 flex items-center gap-2.5 cursor-pointer self-end h-[38px]">
+            <input
+              type="checkbox"
+              checked={includeBom}
+              disabled={exportFormat !== 'csv' && exportFormat !== 'tsv'}
+              onChange={(e) => setIncludeBom(e.target.checked)}
+              className="h-4 w-4 accent-teal-600 cursor-pointer"
+            />
+            <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+              Excel UTF-8 BOM
+            </span>
+          </label>
+
+          {/* Formula-Safe Toggle */}
+          <label className="glass-subtle rounded-xl px-3.5 py-2 flex items-center gap-2.5 cursor-pointer self-end h-[38px]">
+            <input
+              type="checkbox"
+              checked={formulaSafe}
+              onChange={(e) => setFormulaSafe(e.target.checked)}
+              className="h-4 w-4 accent-teal-600 cursor-pointer"
+            />
+            <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+              Formula-safe escape
+            </span>
+          </label>
+        </div>
+
+        {/* 5-Row Output Preview */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+            <span className="font-bold uppercase tracking-wider">
+              5-row output preview ({exportFormat.toUpperCase()})
+            </span>
+            <span className="font-mono tabular-nums">
+              {formatBytes(cleanedExport.byteSize)} · {cleanedExport.rowCount} rows total
+            </span>
+          </div>
+          <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700 bg-white/60 dark:bg-slate-900/60">
+            <table className="w-full text-left border-collapse text-xs font-mono">
+              <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                <tr>
+                  {cleanedExport.previewHeaders.map((h, i) => (
+                    <th key={i} className="py-2 px-3 font-bold whitespace-nowrap border-b border-slate-200 dark:border-slate-700">
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {cleanedExport.previewRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={Math.max(1, cleanedExport.previewHeaders.length)} className="py-4 text-center text-slate-500 font-sans">
+                      No cleaned rows available for preview.
+                    </td>
+                  </tr>
+                ) : (
+                  cleanedExport.previewRows.map((row, rIdx) => (
+                    <tr key={rIdx}>
+                      {row.map((cell, cIdx) => (
+                        <td key={cIdx} className="py-1.5 px-3 whitespace-nowrap max-w-[200px] truncate text-slate-800 dark:text-slate-200">
+                          {cell}
+                        </td>
+                      ))}
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
 
       {/* Primary Download Cards */}
       <section className="grid md:grid-cols-2 lg:grid-cols-3 gap-5 no-print">
@@ -199,11 +400,11 @@ export function ExportReportView({
           <div className="flex flex-wrap gap-2.5">
             <button
               type="button"
-              onClick={handleDownloadCleanedCsv}
+              onClick={handleDownloadConfiguredCleaned}
               className="g-hover-ring g-hover-ring-sm inline-flex items-center gap-2 rounded-xl bg-[#34A853] hover:bg-[#2d9249] px-4 py-2.5 text-sm font-bold text-white cursor-pointer whitespace-nowrap"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
-              CSV
+              {exportFormat.toUpperCase()}
             </button>
             <button
               type="button"
@@ -216,11 +417,7 @@ export function ExportReportView({
             <button
               type="button"
               onClick={() =>
-                void copyText(
-                  exportRowsToCsv(cleanedHeaders, cleanedRecords),
-                  'csv',
-                  'cleaned CSV'
-                )
+                void copyText(cleanedExport.content, 'csv', `cleaned ${exportFormat.toUpperCase()}`)
               }
               className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >
@@ -251,11 +448,11 @@ export function ExportReportView({
           <div className="flex flex-wrap gap-2.5">
             <button
               type="button"
-              onClick={handleDownloadQuarantineCsv}
+              onClick={handleDownloadQuarantineExport}
               className="g-hover-ring g-hover-ring-sm inline-flex items-center gap-2 rounded-xl bg-[#EA4335] hover:bg-[#d33426] px-4 py-2.5 text-sm font-bold text-white cursor-pointer whitespace-nowrap"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
-              CSV
+              {exportFormat.toUpperCase()}
             </button>
             <button
               type="button"
@@ -302,7 +499,7 @@ export function ExportReportView({
           </div>
         </div>
 
-        {/* Quality Report */}
+        {/* Quality Report & Verification Manifest */}
         <div className="glass-panel rounded-3xl p-6 flex flex-col justify-between gap-5 md:col-span-2">
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-teal-700 dark:text-teal-300">
@@ -310,20 +507,28 @@ export function ExportReportView({
               <span>Reproducible evidence report</span>
             </div>
             <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
-              Quality &amp; provenance report
+              Audit report &amp; verification manifest
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-300">
-              Includes before/after metrics, issue breakdown, rule version {run.ruleVersion}, SHA-256 hash, quarantine summary, and audit events.
+              Includes SHA-256 input/output checksums, sanitized-cell counts, rule version {run.ruleVersion}, quarantine summary, and XSS-safe HTML export.
             </p>
           </div>
           <div className="flex flex-wrap gap-2.5">
             <button
               type="button"
-              onClick={handleDownloadHtmlReport}
+              onClick={() => void handleDownloadHtmlReport()}
               className="g-hover-ring inline-flex items-center gap-2 rounded-xl bg-slate-950 text-white dark:bg-white dark:text-slate-950 px-4 py-2.5 text-sm font-bold hover:opacity-95 cursor-pointer whitespace-nowrap"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
-              HTML report
+              HTML audit report
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleDownloadVerificationManifest()}
+              className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-teal-800 dark:text-teal-200 hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            >
+              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+              verification-manifest.json
             </button>
             <button
               type="button"
@@ -332,14 +537,6 @@ export function ExportReportView({
             >
               <Download className="h-4 w-4" aria-hidden="true" />
               Markdown (.md)
-            </button>
-            <button
-              type="button"
-              onClick={handleDownloadManifestJson}
-              className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-            >
-              <Download className="h-4 w-4" aria-hidden="true" />
-              Full manifest (.json)
             </button>
             <button
               type="button"
@@ -380,6 +577,9 @@ export function ExportReportView({
           </button>
         </div>
       </section>
+
+      {/* Client-Side SHA-256 Receipt Verifier */}
+      <ReceiptVerifierPanel onNotify={onNotify} />
 
       {/* Browser-Stored Preserved Original Files (IndexedDB, max 5) */}
       <PreservedOriginalsList
