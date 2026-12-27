@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   CheckCircle2,
   Compass,
   Database,
@@ -8,6 +9,8 @@ import {
   Search,
 } from 'lucide-react';
 import { AuditAndCompareView } from './components/AuditAndCompareView';
+import { PipelineInspectorDrawer } from './components/PipelineInspectorDrawer';
+import { getStoredTheme, setTheme, type ThemeMode } from './utils/themeEngine';
 import {
   CommandPalette,
   isEditableEventTarget,
@@ -99,11 +102,12 @@ const NAV_TABS: Array<{ id: WorkspaceTab; label: string }> = [
 
 export default function App() {
   const { t, formatNumber } = useI18n();
-  const [isDark, setIsDark] = useState<boolean>(() =>
-    typeof document !== 'undefined'
-      ? document.documentElement.classList.contains('dark')
-      : true
-  );
+  const [theme, setThemeState] = useState<ThemeMode>(() => getStoredTheme());
+  const [isInspectorOpen, setIsInspectorOpen] = useState(false);
+
+  useEffect(() => {
+    setTheme(theme);
+  }, [theme]);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('home');
   const [dataset, setDataset] = useState<PreservedDataset | null>(null);
   const [schema, setSchema] = useState<ColumnSchemaRule[]>([]);
@@ -168,18 +172,9 @@ export default function App() {
   }, [toast]);
 
   const toggleTheme = () => {
-    setIsDark((prev) => {
-      const next = !prev;
-      if (next) {
-        document.documentElement.classList.add('dark');
-      } else {
-        document.documentElement.classList.remove('dark');
-      }
-      try {
-        localStorage.setItem('cleandata-theme', next ? 'dark' : 'light');
-      } catch {
-        // ignore storage errors
-      }
+    setThemeState((prev) => {
+      const next: ThemeMode = prev === 'light' ? 'dark' : prev === 'dark' ? 'high-contrast' : 'light';
+      setTheme(next);
       return next;
     });
   };
@@ -1311,7 +1306,19 @@ export default function App() {
             >
               <Keyboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             </button>
-            <ThemeToggle isDark={isDark} onToggle={toggleTheme} />
+            <button
+              type="button"
+              onClick={() => setIsInspectorOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-surface hover:bg-surface-raised px-2.5 py-2 text-xs font-bold text-text-muted hover:text-text transition-colors cursor-pointer whitespace-nowrap"
+              title="Open Live Pipeline Inspector"
+            >
+              <Activity className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+              <span className="hidden xl:inline">Inspector</span>
+            </button>
+            <ThemeToggle
+              currentTheme={theme}
+              onChangeTheme={(t) => setThemeState(t)}
+            />
           </div>
         </div>
 
@@ -1486,6 +1493,9 @@ export default function App() {
             savedRuns={savedRuns}
             currentRun={currentRun}
             snapshots={snapshots}
+            dataset={dataset}
+            processedRows={processedRows}
+            datasetDiff={datasetDiff}
             onSaveCheckpoint={handleSaveCheckpoint}
             onRestoreSnapshot={handleRestoreSnapshot}
             onRerunAndSaveSnapshot={handleRunAndSaveSnapshot}
@@ -1551,6 +1561,24 @@ export default function App() {
         }}
         onSessionsChanged={() => setPreservedListVersion((v) => v + 1)}
         onNotify={notify}
+      />
+
+      {/* Live Pipeline Inspector Drawer */}
+      <PipelineInspectorDrawer
+        isOpen={isInspectorOpen}
+        onClose={() => setIsInspectorOpen(false)}
+        dataset={dataset}
+        processedRows={processedRows}
+        rules={rules}
+        currentRun={currentRun}
+        auditEvents={auditEvents}
+        onSelectTab={(tab) => {
+          setActiveTab('data');
+          setRequestedSubTab({ tab, token: Date.now() });
+        }}
+        onResetFilters={() => {
+          setActiveTab('data');
+        }}
       />
 
       {/* 5-Step Guided Walkthrough */}
