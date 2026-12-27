@@ -9,7 +9,11 @@ import type {
   PreservedDataset,
   TextCasingMode,
 } from '../types/pipeline';
+import type { UseDataWorkspaceReturn } from '../hooks/useDataWorkspace';
 import type { PipelineVisualizationPayload } from '../utils/visualizationSelector';
+import { ColumnProfilingPanel } from './workspace/ColumnProfilingPanel';
+import { DataDashboardHeader } from './workspace/DataDashboardHeader';
+import { InteractiveChartsPanel } from './workspace/InteractiveChartsPanel';
 import { PipelineVisualizationsSection } from './PipelineVisualizationsSection';
 import { Button, PageHeader } from './ui';
 
@@ -22,6 +26,7 @@ interface ProfileAndSchemaViewProps {
   onResetSchema: () => void;
   onRerunPipeline: () => void;
   onProceedToRules: () => void;
+  workspace?: UseDataWorkspaceReturn;
 }
 
 const DATA_TYPES: ColumnDataType[] = ['string', 'integer', 'number', 'date', 'email', 'boolean'];
@@ -41,6 +46,7 @@ export function ProfileAndSchemaView({
   onResetSchema,
   onRerunPipeline,
   onProceedToRules,
+  workspace,
 }: ProfileAndSchemaViewProps) {
   const updateCol = (column: string, patch: Partial<ColumnSchemaRule>) => {
     onUpdateSchema(
@@ -72,6 +78,35 @@ export function ProfileAndSchemaView({
           </>
         }
       />
+
+      {/* Enhanced Workspace Header & Quality Score */}
+      {workspace && (
+        <DataDashboardHeader
+          dataset={dataset}
+          dashboardSummary={workspace.dashboardSummary}
+          qualityScore={workspace.qualityScore}
+          cleanedComparison={workspace.cleanedComparison}
+          crossDatasetReport={workspace.crossDatasetReport}
+          scopeView={workspace.scopeView}
+          onScopeViewChange={workspace.setScopeView}
+        />
+      )}
+
+      {/* Interactive Charts Panel with SVG Visualizations & Drill-Down Filtering */}
+      {workspace && (
+        <InteractiveChartsPanel
+          payload={workspace.chartsPayload}
+          comparison={workspace.cleanedComparison}
+          activeDrillDownToken={workspace.activeDrillDownToken}
+          onSelectDrillDown={workspace.applyDrillDownFilter}
+          onClearDrillDown={workspace.clearDrillDownFilter}
+        />
+      )}
+
+      {/* Deep Column Profiling & Semantic Types */}
+      {workspace && (
+        <ColumnProfilingPanel profile={workspace.columnProfile} />
+      )}
 
       {/* Lightweight Inline SVG Pipeline Visualizations */}
       <PipelineVisualizationsSection payload={visualizationPayload} />

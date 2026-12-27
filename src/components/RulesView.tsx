@@ -16,6 +16,8 @@ import type {
   PipelineRunSummary,
   RuleRecipePreset,
 } from '../types/pipeline';
+import type { UseDataWorkspaceReturn } from '../hooks/useDataWorkspace';
+import { RecommendationsAndInsightsPanel } from './workspace/RecommendationsAndInsightsPanel';
 import { triggerDownload } from '../utils/fileParser';
 import { Button, PageHeader } from './ui';
 
@@ -33,6 +35,7 @@ interface RulesViewProps {
   onLoadPreset: (preset: RuleRecipePreset) => void;
   onDeletePreset: (id: string) => void;
   onImportRecipeJson: (preset: RuleRecipePreset) => void;
+  workspace?: UseDataWorkspaceReturn;
 }
 
 interface RuleToggleItem {

@@ -28,6 +28,7 @@ import type {
   ProcessedRow,
   RawRow,
 } from '../types/pipeline';
+import type { ChartDrillDownToken } from '../utils/dataWorkspace';
 import type { CellDiffStatus, DatasetDiffResult } from '../utils/cellDiffEngine';
 import {
   type ColumnFilter,
@@ -83,6 +84,8 @@ interface DataTablesViewProps {
   ) => void;
   onRestoreRow: (sourceRow: number) => void;
   onInspectLineage: (row: ProcessedRow) => void;
+  activeDrillDownToken?: ChartDrillDownToken | null;
+  onClearDrillDown?: () => void;
 }
 
 type TableSubTab = 'quarantined' | 'cleaned' | 'excluded' | 'original';
@@ -221,10 +224,25 @@ export function DataTablesView({
   onBulkHumanDecision,
   onRestoreRow,
   onInspectLineage,
+  activeDrillDownToken = null,
+  onClearDrillDown,
 }: DataTablesViewProps) {
-  const [subTab, setSubTab] = useState<TableSubTab>(() =>
-    processedRows.some((r) => r.status === 'quarantined') ? 'quarantined' : 'cleaned'
-  );
+  const [subTab, setSubTab] = useState<TableSubTab>(() => {
+    if (activeDrillDownToken?.scopeView === 'quarantined') return 'quarantined';
+    if (activeDrillDownToken?.scopeView === 'original_preserved') return 'original';
+    return processedRows.some((r) => r.status === 'quarantined') ? 'quarantined' : 'cleaned';
+  });
+
+  useEffect(() => {
+    if (!activeDrillDownToken) return;
+    if (activeDrillDownToken.scopeView === 'quarantined') {
+      setSubTab('quarantined');
+    } else if (activeDrillDownToken.scopeView === 'original_preserved') {
+      setSubTab('original');
+    } else if (activeDrillDownToken.scopeView === 'current_cleaned') {
+      setSubTab('cleaned');
+    }
+  }, [activeDrillDownToken]);
   const [search, setSearch] = useState('');
   const [reasonFilter, setReasonFilter] = useState('ALL');
   const [filterState, setFilterState] = useState<GridFilterState>(() =>
@@ -851,9 +869,24 @@ export function DataTablesView({
           </div>
         </div>
 
-        {/* Removable active filter chips */}
-        {activeFilterChips.length > 0 && (
+        {/* Removable active filter chips & Chart Drill-Down */}
+        {(activeFilterChips.length > 0 || activeDrillDownToken) && (
           <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            {activeDrillDownToken && (
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-teal-500/40 bg-teal-50 dark:bg-teal-950/60 px-2.5 py-1 text-[11px] font-bold text-teal-900 dark:text-teal-200">
+                <span>Chart Filter: {activeDrillDownToken.bucketLabel}</span>
+                {onClearDrillDown && (
+                  <button
+                    type="button"
+                    onClick={onClearDrillDown}
+                    aria-label={`Remove chart filter ${activeDrillDownToken.bucketLabel}`}
+                    className="rounded hover:bg-teal-200/60 dark:hover:bg-teal-800/60 p-0.5 cursor-pointer"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                )}
+              </span>
+            )}
             {activeFilterChips.map((chip) => (
               <span
                 key={chip.id}
@@ -872,7 +905,10 @@ export function DataTablesView({
             ))}
             <button
               type="button"
-              onClick={() => setFilterState(createEmptyGridFilterState())}
+              onClick={() => {
+                setFilterState(createEmptyGridFilterState());
+                if (onClearDrillDown) onClearDrillDown();
+              }}
               className="text-[11px] font-semibold text-text-muted hover:text-text underline-offset-2 hover:underline px-1 cursor-pointer"
             >
               Clear all
