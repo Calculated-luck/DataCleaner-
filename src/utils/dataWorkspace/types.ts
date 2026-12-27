@@ -36,7 +36,8 @@ export type DataWorkspaceErrorCode =
   | 'QUERY_TIMEOUT'
   | 'QUERY_ABORTED'
   | 'LIMIT_EXCEEDED'
-  | 'PRESERVED_CHECKSUM_MISMATCH';
+  | 'PRESERVED_CHECKSUM_MISMATCH'
+  | 'INVALID_WEIGHTS';
 
 export class DataWorkspaceError extends Error {
   public readonly code: DataWorkspaceErrorCode;

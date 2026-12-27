@@ -94,6 +94,16 @@ import {
   type TypeCorrectionPlanItem,
   type TypeCorrectionPlanReport,
   type TypeDetectionOptions,
+  analyzeMissingAndDuplicates,
+  computeDataQualityScore,
+  getQualityScoreHistory,
+  recordQualityScoreHistory,
+  compareCleanedDataState,
+  type QualityAnalysisOptions,
+  type MissingAndDuplicateResponse,
+  type DataQualityScoreResponse,
+  type CleanedStateComparisonResponse,
+  type QualityScoreHistoryEntry,
 } from './dataWorkspace';
 
 const NULL_TOKENS = new Set(['null', 'n/a', 'na', 'none', 'nil', 'nan', '??', '?', '--', 'missing', 'undefined']);
@@ -2732,3 +2742,53 @@ export async function applyWorkspaceColumnCorrections(
 ): Promise<ColumnCorrectionApprovalResult> {
   return applyApprovedColumnCorrections(datasetRef, recommendationResultOrList, approvalRequest);
 }
+
+/**
+ * Thin typed adapter analyzing missing values and duplicate rows.
+ */
+export async function analyzeWorkspaceMissingAndDuplicates(
+  datasetRef: DataWorkspaceDatasetRef,
+  options: QualityAnalysisOptions
+): Promise<MissingAndDuplicateResponse> {
+  return analyzeMissingAndDuplicates(datasetRef, options);
+}
+
+/**
+ * Thin typed adapter computing reproducible Data Quality Scores and dimension breakdown.
+ */
+export async function computeWorkspaceQualityScore(
+  datasetRef: DataWorkspaceDatasetRef,
+  options: QualityAnalysisOptions
+): Promise<DataQualityScoreResponse> {
+  return computeDataQualityScore(datasetRef, options);
+}
+
+/**
+ * Thin typed adapter querying append-only quality score history entries.
+ */
+export async function getWorkspaceQualityHistory(
+  scopeKey = 'default-scope'
+): Promise<readonly QualityScoreHistoryEntry[]> {
+  return getQualityScoreHistory(scopeKey);
+}
+
+/**
+ * Thin typed adapter recording an immutable quality score history entry.
+ */
+export async function recordWorkspaceQualityHistory(
+  entry: Omit<QualityScoreHistoryEntry, 'entryId' | 'compositeKey'>,
+  scopeKey = 'default-scope'
+): Promise<QualityScoreHistoryEntry> {
+  return recordQualityScoreHistory(entry, scopeKey);
+}
+
+/**
+ * Thin typed adapter comparing before/after cleaned dataset state and rule run attributions.
+ */
+export async function compareWorkspaceCleanedState(
+  datasetRef: DataWorkspaceDatasetRef,
+  options: QualityAnalysisOptions
+): Promise<CleanedStateComparisonResponse> {
+  return compareCleanedDataState(datasetRef, options);
+}
+

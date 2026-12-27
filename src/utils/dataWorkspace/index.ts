@@ -1,5 +1,6 @@
 export * from './types';
 export * from './profilingTypes';
+export * from './qualityAnalysisTypes';
 export * from './accessAndSafetyGuards';
 export * from './dataDashboardService';
 export * from './datasetStatisticsService';
@@ -8,6 +9,9 @@ export * from './columnProfilingService';
 export * from './issueHighlightingService';
 export * from './typeDetectionAndCorrectionService';
 export * from './correctionRecommendationAdapter';
+export * from './missingAndDuplicateService';
+export * from './dataQualityScoreService';
+export * from './cleanedStateComparisonService';
 
 import {
   assertDatasetReadAccess,
@@ -33,6 +37,9 @@ import {
   detectColumnSemanticTypes,
   executePlannedTypeCorrections,
 } from './typeDetectionAndCorrectionService';
+import { analyzeMissingAndDuplicates, invalidateMissingAndDuplicatesCache } from './missingAndDuplicateService';
+import { computeDataQualityScore, getQualityScoreHistory, recordQualityScoreHistory, invalidateQualityScoreCache } from './dataQualityScoreService';
+import { compareCleanedDataState, invalidateCleanedStateComparisonCache } from './cleanedStateComparisonService';
 import type { DashboardCacheOptions } from './types';
 
 export interface DataWorkspaceFacade {
@@ -55,6 +62,20 @@ export interface DataWorkspaceFacade {
     recommendColumnCorrections: typeof recommendColumnCorrections;
     applyApprovedColumnCorrections: typeof applyApprovedColumnCorrections;
   };
+  missingAndDuplicates: {
+    analyzeMissingAndDuplicates: typeof analyzeMissingAndDuplicates;
+    invalidateMissingAndDuplicatesCache: typeof invalidateMissingAndDuplicatesCache;
+  };
+  qualityScore: {
+    computeDataQualityScore: typeof computeDataQualityScore;
+    recordQualityScoreHistory: typeof recordQualityScoreHistory;
+    getQualityScoreHistory: typeof getQualityScoreHistory;
+    invalidateQualityScoreCache: typeof invalidateQualityScoreCache;
+  };
+  comparison: {
+    compareCleanedDataState: typeof compareCleanedDataState;
+    invalidateCleanedStateComparisonCache: typeof invalidateCleanedStateComparisonCache;
+  };
   guards: {
     assertDatasetReadAccess: typeof assertDatasetReadAccess;
     validateAndCompileFilter: typeof validateAndCompileFilter;
@@ -70,6 +91,7 @@ export interface DataWorkspaceFacade {
  * - Dataset & Column Statistics profiling across scoped views
  * - Deep Column Profiling, Issue Highlighting Metadata, Semantic Type Detection & Correction Planning
  * - AI-Assisted Per-Column Correction Recommendations (PII-scrubbed, explicit approval gated)
+ * - Missing & Duplicate Analysis, Reproducible Data Quality Score Engine & History, Before/After State Comparison
  * - Interactive Data Table queries (cursor/offset pagination, multi-sort, filters, lineage, opt-in issues)
  * - Bounded formula-safe row slicing & read-only preserved-file verification
  */
@@ -97,6 +119,20 @@ export function createDataWorkspaceFacade(
     correctionRecommendations: {
       recommendColumnCorrections,
       applyApprovedColumnCorrections,
+    },
+    missingAndDuplicates: {
+      analyzeMissingAndDuplicates,
+      invalidateMissingAndDuplicatesCache,
+    },
+    qualityScore: {
+      computeDataQualityScore,
+      recordQualityScoreHistory,
+      getQualityScoreHistory,
+      invalidateQualityScoreCache,
+    },
+    comparison: {
+      compareCleanedDataState,
+      invalidateCleanedStateComparisonCache,
     },
     guards: {
       assertDatasetReadAccess,
