@@ -1,13 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import {
+  CheckCircle2,
+  Compass,
+  Database,
+  FlaskConical,
+  Keyboard,
+  Search,
+} from 'lucide-react';
 import { AuditAndCompareView } from './components/AuditAndCompareView';
+import {
+  CommandPalette,
+  isEditableEventTarget,
+  KeyboardShortcutsModal,
+  type PaletteCommand,
+} from './components/CommandPalette';
 import { DataTablesView } from './components/DataTablesView';
 import { ExportReportView } from './components/ExportReportView';
+import {
+  GuidedTour,
+  isTourDismissed,
+  setTourDismissed,
+} from './components/GuidedTour';
 import { HeroOverviewPage } from './components/HeroOverviewPage';
 import { LineageModal } from './components/LineageModal';
 import { PipelineStepper } from './components/PipelineStepper';
 import { ProfileAndSchemaView } from './components/ProfileAndSchemaView';
 import { RulesView } from './components/RulesView';
+import { SessionManagerModal } from './components/SessionManagerModal';
 import { ThemeToggle } from './components/ThemeToggle';
 import { UploadStage } from './components/UploadStage';
 import { SAMPLE_DATASETS, type SampleDatasetDef } from './data/samples';
@@ -25,6 +44,13 @@ import type {
   WorkspaceTab,
 } from './types/pipeline';
 import { computeDatasetDiff } from './utils/cellDiffEngine';
+import {
+  createDemoDatasetFile,
+  DEMO_DATASETS,
+  type DemoDatasetId,
+  getDemoDatasetById,
+  isDemoDatasetFileName,
+} from './utils/demoDatasets';
 import { parseBufferSheet, parseSampleCsv } from './utils/fileParser';
 import type { RowDensity } from './utils/gridFilterEngine';
 import { computeSha256FromText } from './utils/hash';
@@ -109,6 +135,15 @@ export default function App() {
   const [hiddenColumns, setHiddenColumns] = useState<string[]>([]);
   const [rowDensity, setRowDensity] = useState<RowDensity>('comfortable');
   const [snapshots, setSnapshots] = useState<SnapshotRecord[]>([]);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [sessionManagerOpen, setSessionManagerOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState<boolean>(() => !isTourDismissed());
+  const [tourStep, setTourStep] = useState(0);
+  const [requestedSubTab, setRequestedSubTab] = useState<{
+    tab: 'quarantined' | 'cleaned' | 'excluded' | 'original';
+    token: number;
+  } | null>(null);
 
   // Retain raw uploaded workbook buffer for instant multi-sheet switching
   const workbookBufferRef = useRef<{
@@ -958,6 +993,230 @@ export default function App() {
     ];
   }, [dataset, beforeProfile, schema, currentRun, quarantineCount, auditEvents.length]);
 
+  const handleLoadDemoDataset = useCallback(
+    (id: DemoDatasetId) => {
+      const def = getDemoDatasetById(id);
+      if (!def) return;
+      const file = createDemoDatasetFile(def);
+      setActiveTab('upload');
+      void handleUploadFile(file);
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
+  const handleStartTour = useCallback(() => {
+    setTourDismissed(false);
+    setTourStep(0);
+    setTourOpen(true);
+    setActiveTab('upload');
+  }, []);
+
+  const handleCloseTour = useCallback((markDismissed: boolean) => {
+    setTourOpen(false);
+    if (markDismissed) {
+      setTourDismissed(true);
+    }
+  }, []);
+
+  const handleSwitchScope = useCallback(
+    (tab: 'original' | 'cleaned' | 'quarantined') => {
+      setActiveTab('data');
+      setRequestedSubTab({ tab, token: Date.now() });
+    },
+    []
+  );
+
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShortcutsOpen(false);
+        setSessionManagerOpen(false);
+        setPaletteOpen((prev) => !prev);
+        return;
+      }
+
+      if (
+        e.key === '?' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !isEditableEventTarget(e.target)
+      ) {
+        e.preventDefault();
+        setPaletteOpen(false);
+        setShortcutsOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, []);
+
+  const paletteCommands = useMemo<PaletteCommand[]>(() => {
+    const hasDataset = Boolean(dataset);
+    const hasRun = Boolean(dataset && currentRun);
+    return [
+      {
+        id: 'nav-home',
+        title: 'Go to Home Overview',
+        description: 'View live before-and-after summary and pillars',
+        category: 'Navigate',
+        onExecute: () => setActiveTab('home'),
+      },
+      {
+        id: 'nav-upload',
+        title: 'Go to Upload & Preserve',
+        description: 'Upload files, paste CSV, or pick a demo dataset',
+        category: 'Navigate',
+        onExecute: () => setActiveTab('upload'),
+      },
+      {
+        id: 'nav-profile',
+        title: 'Go to Profile & Schema',
+        description: 'Inspect column health, types, and schema rules',
+        category: 'Navigate',
+        disabled: !hasDataset,
+        disabledReason: 'Load a dataset first',
+        onExecute: () => setActiveTab('profile'),
+      },
+      {
+        id: 'nav-rules',
+        title: 'Go to Rules & Recipes',
+        description: 'Edit cleaning rules and import/export recipe bundles',
+        category: 'Navigate',
+        disabled: !hasDataset,
+        disabledReason: 'Load a dataset first',
+        onExecute: () => setActiveTab('rules'),
+      },
+      {
+        id: 'nav-data',
+        title: 'Go to Data Tables',
+        description: 'Inspect cleaned, quarantined, excluded, and original rows',
+        category: 'Navigate',
+        disabled: !hasDataset,
+        disabledReason: 'Load a dataset first',
+        onExecute: () => setActiveTab('data'),
+      },
+      {
+        id: 'nav-audit',
+        title: 'Go to Audit & Compare',
+        description: 'Review event log, snapshots, and run history',
+        category: 'Navigate',
+        onExecute: () => setActiveTab('audit'),
+      },
+      {
+        id: 'nav-export',
+        title: 'Jump to Exports & Verification',
+        description: 'Download formula-safe outputs, manifest, and HTML report',
+        category: 'Navigate',
+        disabled: !hasRun,
+        disabledReason: 'Run the cleaning pipeline first',
+        onExecute: () => setActiveTab('export'),
+      },
+      {
+        id: 'scope-original',
+        title: 'View Original Preserved Rows',
+        description: 'Switch data table to unaltered source rows',
+        category: 'Dataset Scope',
+        keywords: ['raw', 'source', 'immutable'],
+        disabled: !hasDataset,
+        disabledReason: 'Load a dataset first',
+        onExecute: () => handleSwitchScope('original'),
+      },
+      {
+        id: 'scope-cleaned',
+        title: 'View Cleaned Rows',
+        description: 'Switch data table to cleaned output rows',
+        category: 'Dataset Scope',
+        keywords: ['clean', 'valid', 'output'],
+        disabled: !hasDataset,
+        disabledReason: 'Load a dataset first',
+        onExecute: () => handleSwitchScope('cleaned'),
+      },
+      {
+        id: 'scope-quarantined',
+        title: 'View Quarantined Rows',
+        description: `Review flagged rows (${quarantineCount} active)`,
+        category: 'Dataset Scope',
+        keywords: ['issues', 'errors', 'review', 'flagged'],
+        disabled: !hasDataset,
+        disabledReason: 'Load a dataset first',
+        onExecute: () => handleSwitchScope('quarantined'),
+      },
+      ...DEMO_DATASETS.map((demo) => ({
+        id: `demo-${demo.id}`,
+        title: `Load Demo: ${demo.title}`,
+        description: `${demo.expectedRows} synthetic rows · ${demo.badgeText}`,
+        category: 'Demo Data' as const,
+        keywords: ['synthetic', 'sample', 'demo', demo.shortLabel],
+        onExecute: () => handleLoadDemoDataset(demo.id),
+      })),
+      {
+        id: 'action-run-clean',
+        title: 'Run Safe Cleaning',
+        description: 'Re-run cleaning rules and save a new snapshot',
+        category: 'Actions',
+        keywords: ['execute', 'pipeline', 'snapshot'],
+        disabled: !hasDataset || !rules || isProcessing,
+        disabledReason: isProcessing ? 'Processing already running' : 'Load a dataset first',
+        onExecute: handleRunAndSaveSnapshot,
+      },
+      {
+        id: 'action-undo',
+        title: 'Undo Last Review Action',
+        description:
+          reviewHistory.length > 0
+            ? `Revert: ${reviewHistory[reviewHistory.length - 1]?.label}`
+            : 'No review actions to undo',
+        category: 'Actions',
+        keywords: ['revert', 'rollback'],
+        disabled: reviewHistory.length === 0,
+        disabledReason: 'No review actions to undo yet',
+        onExecute: handleUndoReviewAction,
+      },
+      {
+        id: 'workspace-sessions',
+        title: 'Open Local Session Manager',
+        description: 'Resume or delete preserved IndexedDB files and manage cache',
+        category: 'Workspace',
+        keywords: ['storage', 'indexeddb', 'cache', 'resume', 'reconcile'],
+        onExecute: () => setSessionManagerOpen(true),
+      },
+      {
+        id: 'workspace-tour',
+        title: 'Start Guided Walkthrough',
+        description: '5-step interactive overview of the cleaning pipeline',
+        category: 'Workspace',
+        keywords: ['help', 'onboarding', 'guide', 'walkthrough'],
+        onExecute: handleStartTour,
+      },
+      {
+        id: 'workspace-shortcuts',
+        title: 'Keyboard Shortcuts Cheat Sheet',
+        description: 'View global, palette, and table navigation shortcuts',
+        category: 'Workspace',
+        shortcut: '?',
+        keywords: ['keys', 'hotkeys', 'help'],
+        onExecute: () => setShortcutsOpen(true),
+      },
+    ];
+  }, [
+    dataset,
+    currentRun,
+    rules,
+    isProcessing,
+    quarantineCount,
+    reviewHistory,
+    handleSwitchScope,
+    handleLoadDemoDataset,
+    handleRunAndSaveSnapshot,
+    handleUndoReviewAction,
+    handleStartTour,
+  ]);
+
+  const isActiveDemoDataset = isDemoDatasetFileName(dataset?.fileName);
+
   return (
     <div className="ambient-canvas isolate min-h-screen flex flex-col">
       {/* Sticky Single-Row Top Bar */}
@@ -997,8 +1256,52 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Top-right Light / Night Mode Toggle */}
-          <ThemeToggle isDark={isDark} onToggle={toggleTheme} />
+          {/* Zone 3: Quick Power-User Actions & Theme Toggle */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Open command palette"
+              title="Command Palette (Ctrl+K / Cmd+K)"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-surface hover:bg-surface-strong px-2.5 sm:px-3 py-2 text-xs font-bold text-text-muted hover:text-text transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden lg:inline">Commands</span>
+              <kbd className="hidden xl:inline rounded border border-border px-1 py-0.5 text-[10px] font-mono">
+                ⌘K
+              </kbd>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSessionManagerOpen(true)}
+              aria-label="Open local session manager"
+              title="Local Sessions & Storage"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-surface hover:bg-surface-strong px-2.5 py-2 text-xs font-bold text-text-muted hover:text-text transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Database className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden xl:inline">Sessions</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleStartTour}
+              aria-label="Start Tour"
+              title="Start guided walkthrough"
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-border bg-surface hover:bg-surface-strong px-2.5 py-2 text-xs font-bold text-text-muted hover:text-text transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Compass className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="hidden xl:inline">Tour</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen(true)}
+              aria-label="Keyboard shortcuts"
+              title="Keyboard shortcuts (?)"
+              className="hidden sm:inline-flex items-center justify-center rounded-xl border border-border bg-surface hover:bg-surface-strong px-2.5 py-2 text-xs font-mono font-bold text-text-muted hover:text-text transition-colors cursor-pointer"
+            >
+              <Keyboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            </button>
+            <ThemeToggle isDark={isDark} onToggle={toggleTheme} />
+          </div>
         </div>
 
         {/* Compact mobile navigation row */}
@@ -1039,6 +1342,21 @@ export default function App() {
           </div>
         )}
 
+        {activeTab !== 'home' && isActiveDemoDataset && (
+          <div
+            role="note"
+            className="no-print flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-400/45 bg-amber-100/70 dark:bg-amber-950/35 dark:border-amber-500/35 px-4 py-2 text-xs font-bold text-amber-900 dark:text-amber-200"
+          >
+            <span className="inline-flex items-center gap-2">
+              <FlaskConical className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Synthetic Demo Data · {dataset?.fileName}</span>
+            </span>
+            <span className="font-medium opacity-85">
+              100% fake in-memory records preserved locally for testing
+            </span>
+          </div>
+        )}
+
         {activeTab === 'home' && (
           <HeroOverviewPage
             beforeProfile={beforeProfile}
@@ -1047,6 +1365,8 @@ export default function App() {
             processedRows={processedRows}
             isLoading={isProcessing || !beforeProfile || !afterProfile}
             onNavigate={setActiveTab}
+            onLoadDemoDataset={handleLoadDemoDataset}
+            onStartTour={handleStartTour}
           />
         )}
 
@@ -1060,6 +1380,7 @@ export default function App() {
             }}
             onSelectSheet={handleSelectSheet}
             onLoadSample={handleLoadSample}
+            onLoadDemoDataset={handleLoadDemoDataset}
             onProceedToProfile={() => setActiveTab('profile')}
             isProcessing={isProcessing}
             progressEvent={progressEvent}
@@ -1138,6 +1459,7 @@ export default function App() {
               void handleRestoreRow(rowNum);
             }}
             onInspectLineage={(row) => setLineageRow(row)}
+            requestedSubTab={requestedSubTab}
           />
         )}
 
@@ -1187,12 +1509,52 @@ export default function App() {
         onClose={() => setLineageRow(null)}
       />
 
+      {/* Command Palette (Ctrl+K / Cmd+K) */}
+      <CommandPalette
+        isOpen={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        commands={paletteCommands}
+      />
+
+      {/* Keyboard Shortcuts Cheat Sheet (?) */}
+      <KeyboardShortcutsModal
+        isOpen={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
+
+      {/* Local Session & Storage Manager */}
+      <SessionManagerModal
+        isOpen={sessionManagerOpen}
+        onClose={() => setSessionManagerOpen(false)}
+        activeFileName={dataset?.fileName}
+        preservedListVersion={preservedListVersion}
+        onResumeFile={async (file) => {
+          setActiveTab('upload');
+          await handleUploadFile(file);
+        }}
+        onSessionsChanged={() => setPreservedListVersion((v) => v + 1)}
+        onNotify={notify}
+      />
+
+      {/* 5-Step Guided Walkthrough */}
+      <GuidedTour
+        isOpen={tourOpen}
+        stepIndex={tourStep}
+        onStepChange={(nextIdx, targetTab) => {
+          setTourStep(nextIdx);
+          setActiveTab(targetTab);
+        }}
+        onClose={handleCloseTour}
+      />
+
       {/* Non-Blocking Toast Feedback */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-50 glass-nav rounded-2xl px-4 py-3 flex items-center gap-2.5 text-sm font-semibold text-text max-w-md no-print"
+          className={`fixed left-5 sm:left-auto ${
+            tourOpen ? 'bottom-64 right-5' : 'bottom-5 right-5'
+          } z-50 glass-nav rounded-2xl px-4 py-3 flex items-center gap-2.5 text-sm font-semibold text-text max-w-md no-print`}
         >
           <CheckCircle2 className="h-4 w-4 text-success shrink-0" aria-hidden="true" />
           <span>{toast}</span>

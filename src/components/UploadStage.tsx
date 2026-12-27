@@ -7,6 +7,7 @@ import {
   ClipboardPaste,
   Copy,
   FileSpreadsheet,
+  FlaskConical,
   HardDrive,
   Lock,
   Upload,
@@ -15,6 +16,11 @@ import {
 } from 'lucide-react';
 import { SAMPLE_DATASETS, type SampleDatasetDef } from '../data/samples';
 import type { PreservedDataset } from '../types/pipeline';
+import {
+  DEMO_DATASETS,
+  type DemoDatasetId,
+  isDemoDatasetFileName,
+} from '../utils/demoDatasets';
 import { formatBytes } from '../utils/fileParser';
 import {
   FILE_ACCEPT_ATTRIBUTE,
@@ -32,6 +38,7 @@ interface UploadStageProps {
   onPasteCsv: (csvText: string, fileName: string) => void;
   onSelectSheet: (sheetName: string) => void;
   onLoadSample: (sample: SampleDatasetDef) => void;
+  onLoadDemoDataset?: (id: DemoDatasetId) => void;
   onProceedToProfile: () => void;
   isProcessing: boolean;
   progressEvent?: PipelineProgressEvent | null;
@@ -77,6 +84,7 @@ export function UploadStage({
   onPasteCsv,
   onSelectSheet,
   onLoadSample,
+  onLoadDemoDataset,
   onProceedToProfile,
   isProcessing,
   progressEvent = null,
@@ -442,9 +450,17 @@ export function UploadStage({
               <p className="text-sm font-bold text-teal-700 dark:text-teal-300">
                 Stages 2 &amp; 3 complete · Original file preserved unaltered
               </p>
-              <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-950 dark:text-white">
-                {dataset.fileName}
-              </h2>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-950 dark:text-white">
+                  {dataset.fileName}
+                </h2>
+                {isDemoDatasetFileName(dataset.fileName) && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-amber-100/80 dark:bg-amber-950/50 dark:border-amber-500/40 px-3 py-1 text-xs font-bold text-amber-900 dark:text-amber-200">
+                    <FlaskConical className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Synthetic Demo Data</span>
+                  </span>
+                )}
+              </div>
               <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 tabular-nums font-medium">
                 {formatBytes(dataset.fileSizeBytes)} · {dataset.rows.length} rows ·{' '}
                 {dataset.headers.length} columns · Sheet {dataset.sheetName}
@@ -515,6 +531,74 @@ export function UploadStage({
                 </div>
               ))}
             </div>
+          </div>
+        </section>
+      )}
+
+      {/* Realistic Synthetic Demo Datasets (Full Upload & Preservation Pipeline) */}
+      {onLoadDemoDataset && (
+        <section className="space-y-4" aria-label="Try Demo Dataset">
+          <div>
+            <h2 className="font-display text-3xl font-extrabold tracking-tight text-slate-950 dark:text-white">
+              Try Demo Dataset
+            </h2>
+            <p className="mt-1 text-base text-slate-600 dark:text-slate-300">
+              Load deterministic, 100% synthetic datasets through the full validation, SHA-256 preservation, and cleaning pipeline—zero network calls.
+            </p>
+          </div>
+          <div className="grid md:grid-cols-2 gap-5">
+            {DEMO_DATASETS.map((demo) => {
+              const isLoaded = dataset?.fileName === demo.fileName;
+              return (
+                <div
+                  key={demo.id}
+                  className="glass-panel rounded-3xl p-7 sm:p-8 flex flex-col justify-between gap-6"
+                >
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-amber-100/80 dark:bg-amber-950/50 dark:border-amber-500/40 px-2.5 py-0.5 text-[11px] font-bold text-amber-900 dark:text-amber-200">
+                        <FlaskConical className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>{demo.badgeText}</span>
+                      </span>
+                      <span>{demo.expectedRows} rows</span>
+                    </div>
+                    <h3 className="font-display text-2xl font-extrabold text-slate-950 dark:text-white tracking-tight">
+                      {demo.title}
+                    </h3>
+                    <p className="text-sm sm:text-base leading-relaxed text-slate-600 dark:text-slate-300">
+                      {demo.subtitle}
+                    </p>
+                    <p className="pt-1 text-xs font-mono font-medium text-slate-600 dark:text-slate-400">
+                      {demo.highlights.join(' · ')}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-4">
+                    <button
+                      type="button"
+                      disabled={isProcessing}
+                      onClick={() => onLoadDemoDataset(demo.id)}
+                      className={`g-hover-ring inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-bold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                        isLoaded
+                          ? 'bg-slate-950 text-white dark:bg-white dark:text-slate-950'
+                          : 'bg-[#1a73e8] hover:bg-[#1765cc] dark:bg-[#4285F4] dark:hover:bg-[#5c98f6] text-white'
+                      }`}
+                    >
+                      <span>{isLoaded ? 'Reload demo dataset' : 'Try Demo Dataset'}</span>
+                      <ArrowRight className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
+                    </button>
+                    {isLoaded && (
+                      <button
+                        type="button"
+                        onClick={onProceedToProfile}
+                        className="text-sm font-bold text-[#1a73e8] dark:text-[#8ab4f8] hover:underline cursor-pointer whitespace-nowrap"
+                      >
+                        Open profile
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </section>
       )}

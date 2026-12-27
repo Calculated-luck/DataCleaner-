@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
-import { AlertTriangle, ArrowRight, CheckCircle2 } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CheckCircle2, Compass, FlaskConical } from 'lucide-react';
 import type { DatasetProfile, ProcessedRow, WorkspaceTab } from '../types/pipeline';
+import { DEMO_DATASETS, type DemoDatasetId } from '../utils/demoDatasets';
 import { ISSUE_CODE_LABEL } from '../utils/pipelineEngine';
 import { Button } from './ui';
 
@@ -11,6 +12,8 @@ interface HeroOverviewPageProps {
   processedRows?: ProcessedRow[];
   isLoading?: boolean;
   onNavigate: (tab: WorkspaceTab) => void;
+  onLoadDemoDataset?: (id: DemoDatasetId) => void;
+  onStartTour?: () => void;
 }
 
 interface PreviewExample {
@@ -201,6 +204,8 @@ export function HeroOverviewPage({
   processedRows,
   isLoading = false,
   onNavigate,
+  onLoadDemoDataset,
+  onStartTour,
 }: HeroOverviewPageProps) {
   const showSkeleton = isLoading || !beforeProfile || !afterProfile;
 
@@ -257,7 +262,39 @@ export function HeroOverviewPage({
             >
               <span>View profile</span>
             </Button>
+            {onStartTour && (
+              <Button
+                variant="secondary"
+                onClick={onStartTour}
+                className="px-5 py-4 text-base rounded-2xl"
+              >
+                <Compass className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Start tour</span>
+              </Button>
+            )}
           </div>
+
+          {onLoadDemoDataset && (
+            <div className="pt-2 space-y-2" aria-label="Synthetic demo datasets">
+              <p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-text-muted">
+                <FlaskConical className="h-3.5 w-3.5 text-attention" aria-hidden="true" />
+                <span>Try Demo Dataset · Synthetic Demo Data</span>
+              </p>
+              <div className="flex flex-wrap items-center gap-2.5">
+                {DEMO_DATASETS.map((demo) => (
+                  <button
+                    key={demo.id}
+                    type="button"
+                    onClick={() => onLoadDemoDataset(demo.id)}
+                    className="inline-flex items-center gap-2 rounded-xl border border-border bg-surface hover:border-primary/60 hover:bg-primary/8 px-3.5 py-2 text-xs sm:text-sm font-bold text-text transition-colors cursor-pointer"
+                  >
+                    <FlaskConical className="h-3.5 w-3.5 text-attention shrink-0" aria-hidden="true" />
+                    <span>{demo.title}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="pt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm font-semibold text-text-muted">
             <span>10 stages</span>

@@ -86,6 +86,7 @@ interface DataTablesViewProps {
   onInspectLineage: (row: ProcessedRow) => void;
   activeDrillDownToken?: ChartDrillDownToken | null;
   onClearDrillDown?: () => void;
+  requestedSubTab?: { tab: 'quarantined' | 'cleaned' | 'excluded' | 'original'; token: number } | null;
 }
 
 type TableSubTab = 'quarantined' | 'cleaned' | 'excluded' | 'original';
@@ -226,6 +227,7 @@ export function DataTablesView({
   onInspectLineage,
   activeDrillDownToken = null,
   onClearDrillDown,
+  requestedSubTab = null,
 }: DataTablesViewProps) {
   const [subTab, setSubTab] = useState<TableSubTab>(() => {
     if (activeDrillDownToken?.scopeView === 'quarantined') return 'quarantined';
@@ -243,6 +245,11 @@ export function DataTablesView({
       setSubTab('cleaned');
     }
   }, [activeDrillDownToken]);
+
+  useEffect(() => {
+    if (!requestedSubTab) return;
+    setSubTab(requestedSubTab.tab);
+  }, [requestedSubTab]);
   const [search, setSearch] = useState('');
   const [reasonFilter, setReasonFilter] = useState('ALL');
   const [filterState, setFilterState] = useState<GridFilterState>(() =>
