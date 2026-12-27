@@ -14,6 +14,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
 import { SAMPLE_DATASETS, type SampleDatasetDef } from '../data/samples';
 import type { PreservedDataset } from '../types/pipeline';
 import {
@@ -95,6 +96,7 @@ export function UploadStage({
   onUploadError,
   preservationWarning,
 }: UploadStageProps) {
+  const { t, formatNumber, formatBytes: fmtBytes } = useI18n();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [uploadMode, setUploadMode] = useState<'file' | 'paste'>('file');
@@ -169,14 +171,15 @@ export function UploadStage({
         <div className="lg:col-span-7 glass-panel rounded-3xl p-8 sm:p-11 flex flex-col justify-between gap-9">
           <div className="space-y-6">
             <p className="text-sm sm:text-base font-bold text-[#1a73e8] dark:text-[#8ab4f8] tracking-wide">
-              HLT-AUT-32 · Public Dataset Cleaning &amp; Provenance Pipeline
+              {t('upload.eyebrow')}
             </p>
             <h1 className="font-display text-4xl sm:text-5xl xl:text-[4rem] font-extrabold leading-[1.02] tracking-tight text-slate-950 dark:text-white">
-              Turn messy public datasets into <span className="prism-text">trustworthy, explainable</span> data.
+              {t('upload.headlineLead')}{' '}
+              <span className="prism-text">{t('upload.headlineAccent')}</span>{' '}
+              {t('upload.headlineEnd')}
             </h1>
             <p className="text-lg sm:text-[1.35rem] leading-relaxed text-slate-700 dark:text-slate-200 max-w-2xl font-medium">
-              CleanData doesn’t blindly delete bad data. It cleans what is safe,
-              quarantines what is uncertain, and explains every transformation.
+              {t('upload.subtitle')}
             </p>
           </div>
 
@@ -203,26 +206,16 @@ export function UploadStage({
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-950 dark:text-white tracking-tight">
-                {uploadMode === 'file' ? 'Upload dataset file' : 'Paste raw CSV'}
+                {uploadMode === 'file' ? t('upload.cardFileTitle') : t('upload.cardPasteTitle')}
               </h2>
               <p className="mt-1 text-sm sm:text-[15px] text-slate-600 dark:text-slate-300">
-                {uploadMode === 'file' ? (
-                  <>
-                    Supports <span className="font-mono font-semibold">.csv</span>,{' '}
-                    <span className="font-mono font-semibold">.xlsx</span>,{' '}
-                    <span className="font-mono font-semibold">.xls</span>,{' '}
-                    <span className="font-mono font-semibold">.tsv</span>,{' '}
-                    <span className="font-mono font-semibold">.json</span>, and{' '}
-                    <span className="font-mono font-semibold">.ndjson</span> up to 25 MB.
-                  </>
-                ) : (
-                  'Paste comma-separated rows copied from spreadsheets or portals.'
-                )}
+                {uploadMode === 'file' ? t('upload.cardFileDesc') : t('upload.cardPasteDesc')}
               </p>
             </div>
             <div className="glass-subtle rounded-xl p-1 flex items-center gap-1 shrink-0">
               <button
                 type="button"
+                aria-pressed={uploadMode === 'file'}
                 onClick={() => setUploadMode('file')}
                 className={`g-hover-ring g-hover-ring-sm inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
                   uploadMode === 'file'
@@ -231,10 +224,11 @@ export function UploadStage({
                 }`}
               >
                 <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                File
+                {t('upload.modeFile')}
               </button>
               <button
                 type="button"
+                aria-pressed={uploadMode === 'paste'}
                 onClick={() => setUploadMode('paste')}
                 className={`g-hover-ring g-hover-ring-sm inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
                   uploadMode === 'paste'
@@ -243,7 +237,7 @@ export function UploadStage({
                 }`}
               >
                 <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
-                Paste
+                {t('upload.modePaste')}
               </button>
             </div>
           </div>
@@ -265,8 +259,8 @@ export function UploadStage({
                   inputRef.current?.click();
                 }
               }}
-              aria-label="Drop CSV, Excel, TSV, JSON, or NDJSON file here or press Enter to browse"
-              className={`g-hover-ring flex-1 min-h-[210px] rounded-2xl border-2 border-dashed p-6 flex flex-col items-center justify-center text-center gap-3.5 transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4285F4] ${
+              aria-label={t('upload.dropAria')}
+              className={`g-hover-ring flex-1 min-h-[210px] rounded-2xl border-2 border-dashed p-6 flex flex-col items-center justify-center text-center gap-3.5 transition-all duration-150 cursor-pointer ${
                 isDragging
                   ? 'border-[#4285F4] bg-[#4285F4]/12 scale-[1.01]'
                   : 'border-slate-900/20 dark:border-white/22 bg-white/40 dark:bg-slate-950/30 hover:border-transparent hover:bg-white/65 dark:hover:bg-slate-900/55'
@@ -276,7 +270,8 @@ export function UploadStage({
                 ref={inputRef}
                 type="file"
                 accept={FILE_ACCEPT_ATTRIBUTE}
-                className="hidden"
+                aria-label={t('upload.dropAria')}
+                className="sr-only"
                 onChange={(e) => {
                   processSelectedFiles(e.target.files);
                 }}
@@ -286,27 +281,35 @@ export function UploadStage({
               </div>
               <div>
                 <p className="text-lg font-extrabold text-slate-950 dark:text-white">
-                  {isProcessing ? 'Processing in background…' : 'Drop your dataset here'}
+                  {isProcessing ? t('upload.dropProcessing') : t('upload.dropTitle')}
                 </p>
                 <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-                  CSV, XLSX, XLS, TSV, JSON, or NDJSON · up to 25 MB
+                  {t('upload.dropHint')}
                 </p>
               </div>
             </div>
           ) : (
             <div className="flex-1 flex flex-col gap-3">
+              <label htmlFor="paste-dataset-name" className="sr-only">
+                {t('upload.pasteNameLabel')}
+              </label>
               <input
+                id="paste-dataset-name"
                 type="text"
                 value={pasteName}
                 onChange={(e) => setPasteName(e.target.value)}
                 placeholder="Dataset filename (e.g., survey_2026.csv)"
-                className="glass-subtle rounded-xl px-3.5 py-2 text-sm font-mono font-semibold text-slate-950 dark:text-white focus:outline-2 focus:outline-teal-500"
+                className="glass-subtle rounded-xl px-3.5 py-2 text-sm font-mono font-semibold text-slate-950 dark:text-white"
               />
+              <label htmlFor="paste-dataset-csv" className="sr-only">
+                {t('upload.pasteContentLabel')}
+              </label>
               <textarea
+                id="paste-dataset-csv"
                 value={pasteText}
                 onChange={(e) => setPasteText(e.target.value)}
                 placeholder={`record_id,city,date,quantity\n101,Indore,2026-01-12,12\n102,pune,03/04/2026,12O`}
-                className="glass-subtle flex-1 min-h-[140px] rounded-xl p-3.5 font-mono text-xs leading-relaxed text-slate-950 dark:text-white placeholder:text-slate-500 focus:outline-2 focus:outline-teal-500 resize-none"
+                className="glass-subtle flex-1 min-h-[140px] rounded-xl p-3.5 font-mono text-xs leading-relaxed text-slate-950 dark:text-white placeholder:text-slate-500 resize-none"
               />
               <button
                 type="button"
@@ -315,7 +318,7 @@ export function UploadStage({
                 className="g-hover-ring inline-flex items-center justify-center gap-2 rounded-xl bg-[#1a73e8] hover:bg-[#1765cc] disabled:opacity-45 dark:bg-[#4285F4] dark:hover:bg-[#5c98f6] px-5 py-2.5 text-sm font-bold text-white transition-colors cursor-pointer"
               >
                 <ClipboardPaste className="h-4 w-4" aria-hidden="true" />
-                <span>Load pasted dataset</span>
+                <span>{t('upload.pasteSubmit')}</span>
               </button>
             </div>
           )}
@@ -448,7 +451,7 @@ export function UploadStage({
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-1.5">
               <p className="text-sm font-bold text-teal-700 dark:text-teal-300">
-                Stages 2 &amp; 3 complete · Original file preserved unaltered
+                {t('upload.stagesComplete')}
               </p>
               <div className="flex flex-wrap items-center gap-2.5">
                 <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-950 dark:text-white">
@@ -457,13 +460,17 @@ export function UploadStage({
                 {isDemoDatasetFileName(dataset.fileName) && (
                   <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-amber-100/80 dark:bg-amber-950/50 dark:border-amber-500/40 px-3 py-1 text-xs font-bold text-amber-900 dark:text-amber-200">
                     <FlaskConical className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>Synthetic Demo Data</span>
+                    <span>{t('status.syntheticDemo')}</span>
                   </span>
                 )}
               </div>
               <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 tabular-nums font-medium">
-                {formatBytes(dataset.fileSizeBytes)} · {dataset.rows.length} rows ·{' '}
-                {dataset.headers.length} columns · Sheet {dataset.sheetName}
+                {t('upload.fileMeta', {
+                  size: fmtBytes(dataset.fileSizeBytes),
+                  rows: formatNumber(dataset.rows.length),
+                  cols: formatNumber(dataset.headers.length),
+                  sheet: dataset.sheetName,
+                })}
               </p>
             </div>
             <button
@@ -471,7 +478,7 @@ export function UploadStage({
               onClick={onProceedToProfile}
               className="g-hover-ring inline-flex items-center gap-2 rounded-xl bg-slate-950 hover:bg-slate-900 dark:bg-white dark:hover:bg-slate-100 px-6 py-3.5 text-sm sm:text-base font-bold text-white dark:text-slate-950 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              <span>Inspect profile &amp; schema</span>
+              <span>{t('upload.inspectProfile')}</span>
               <ArrowRight className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
             </button>
           </div>

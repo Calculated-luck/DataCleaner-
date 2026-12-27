@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { AlertTriangle, ArrowRight, CheckCircle2, Compass, FlaskConical } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
 import type { DatasetProfile, ProcessedRow, WorkspaceTab } from '../types/pipeline';
 import { DEMO_DATASETS, type DemoDatasetId } from '../utils/demoDatasets';
 import { ISSUE_CODE_LABEL } from '../utils/pipelineEngine';
@@ -207,6 +208,7 @@ export function HeroOverviewPage({
   onLoadDemoDataset,
   onStartTour,
 }: HeroOverviewPageProps) {
+  const { t, formatNumber, formatPercent } = useI18n();
   const showSkeleton = isLoading || !beforeProfile || !afterProfile;
 
   const cleanCount = rowSplitCounts.cleaned + rowSplitCounts.override;
@@ -234,16 +236,17 @@ export function HeroOverviewPage({
         {/* Left Copy Column */}
         <div className="lg:col-span-6 flex flex-col justify-center gap-7 sm:gap-8">
           <p className="text-sm sm:text-base font-bold text-primary tracking-wide">
-            CleanData · Public Dataset Pipeline
+            {t('hero.eyebrow')}
           </p>
 
           <h1 className="font-display text-5xl sm:text-6xl xl:text-[4.9rem] font-extrabold leading-[0.98] tracking-tight text-text">
-            Clean data.{' '}
-            <span className="prism-text">Zero guesswork.</span>
+            {t('hero.headlinePart1')}{' '}
+            <span className="prism-text">{t('hero.headlinePart2')}</span>{' '}
+            <span className="block sm:inline">{t('hero.headlinePart3')}</span>
           </h1>
 
           <p className="text-lg sm:text-2xl leading-relaxed text-text-muted max-w-xl font-medium">
-            Transform messy CSV and Excel files into verified, audit-ready datasets—with full provenance for every single row.
+            {t('hero.subtitle')}
           </p>
 
           <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -252,7 +255,7 @@ export function HeroOverviewPage({
               onClick={() => onNavigate('upload')}
               className="px-7 py-4 text-base rounded-2xl"
             >
-              <span>Open workspace</span>
+              <span>{t('hero.openWorkspace')}</span>
               <ArrowRight className="h-5 w-5 stroke-[2.5]" aria-hidden="true" />
             </Button>
             <Button
@@ -260,7 +263,7 @@ export function HeroOverviewPage({
               onClick={() => onNavigate('profile')}
               className="px-6 py-4 text-base rounded-2xl"
             >
-              <span>View profile</span>
+              <span>{t('hero.viewProfile')}</span>
             </Button>
             {onStartTour && (
               <Button
@@ -269,16 +272,16 @@ export function HeroOverviewPage({
                 className="px-5 py-4 text-base rounded-2xl"
               >
                 <Compass className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Start tour</span>
+                <span>{t('hero.startTour')}</span>
               </Button>
             )}
           </div>
 
           {onLoadDemoDataset && (
-            <div className="pt-2 space-y-2" aria-label="Synthetic demo datasets">
+            <div className="pt-2 space-y-2" aria-label={t('status.syntheticDemo')}>
               <p className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-text-muted">
                 <FlaskConical className="h-3.5 w-3.5 text-attention" aria-hidden="true" />
-                <span>Try Demo Dataset · Synthetic Demo Data</span>
+                <span>{t('hero.tryDemoHeading')}</span>
               </p>
               <div className="flex flex-wrap items-center gap-2.5">
                 {DEMO_DATASETS.map((demo) => (
@@ -297,11 +300,11 @@ export function HeroOverviewPage({
           )}
 
           <div className="pt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm font-semibold text-text-muted">
-            <span>10 stages</span>
+            <span>{t('hero.metaStages')}</span>
             <span aria-hidden="true">·</span>
-            <span>SHA-256 verified</span>
+            <span>{t('hero.metaVerified')}</span>
             <span aria-hidden="true">·</span>
-            <span>No silent deletes</span>
+            <span>{t('hero.metaNoDeletes')}</span>
           </div>
         </div>
 
@@ -314,25 +317,25 @@ export function HeroOverviewPage({
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <div>
                   <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-text tracking-tight">
-                    Live before &amp; after
+                    {t('hero.liveTitle')}
                   </h2>
                   <p className="text-sm text-text-muted">
-                    Real output from {totalRows} loaded row{totalRows === 1 ? '' : 's'}.
+                    {t('hero.liveSubtitle', { count: formatNumber(totalRows) })}
                   </p>
                 </div>
                 <span className="font-mono text-xs font-bold tabular-nums text-text-muted">
-                  {beforeProfile.columnCount} cols
+                  {t('hero.colsCount', { count: formatNumber(beforeProfile.columnCount) })}
                 </span>
               </div>
 
               {/* 1. Three live cell examples becoming clean or quarantined */}
-              <div className="space-y-2.5" aria-label="Sample cell transformations">
+              <div className="space-y-2.5" aria-label={t('hero.sampleValues', { count: examples.length })}>
                 <p className="text-xs font-bold text-text-muted">
-                  Sample values ({examples.length})
+                  {t('hero.sampleValues', { count: formatNumber(examples.length) })}
                 </p>
                 {examples.length === 0 ? (
                   <p className="text-sm text-text-muted rounded-2xl bg-surface border border-border p-4">
-                    No row values available yet. Upload a CSV or Excel file to preview transformations.
+                    {t('hero.emptySamples')}
                   </p>
                 ) : (
                   <ul className="space-y-2">
@@ -388,7 +391,7 @@ export function HeroOverviewPage({
               <div className="space-y-3 pt-4 border-t border-border">
                 <div className="flex items-baseline justify-between gap-2">
                   <p className="text-xs font-bold text-text-muted">
-                    Completeness (before vs. after)
+                    {t('hero.completenessTitle')}
                   </p>
                   {Math.abs(deltaPct) >= 0.05 && (
                     <span
@@ -397,7 +400,7 @@ export function HeroOverviewPage({
                       }`}
                     >
                       {deltaPct > 0 ? '+' : ''}
-                      {deltaPct.toFixed(1)}%
+                      {formatPercent(deltaPct, 1)}
                     </span>
                   )}
                 </div>
@@ -405,12 +408,12 @@ export function HeroOverviewPage({
                 <div className="space-y-2 tabular-nums">
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-xs font-semibold">
-                      <span className="text-text-muted">Before (raw)</span>
-                      <span className="font-mono text-text">{beforePct.toFixed(1)}%</span>
+                      <span className="text-text-muted">{t('hero.beforeRaw')}</span>
+                      <span className="font-mono text-text">{formatPercent(beforePct, 1)}</span>
                     </div>
                     <div
                       role="progressbar"
-                      aria-label="Raw completeness before cleaning"
+                      aria-label={t('hero.beforeRaw')}
                       aria-valuemin={0}
                       aria-valuemax={100}
                       aria-valuenow={Math.round(beforePct)}
@@ -425,12 +428,12 @@ export function HeroOverviewPage({
 
                   <div className="space-y-1">
                     <div className="flex items-center justify-between text-xs font-semibold">
-                      <span className="text-text-muted">After (cleaned output)</span>
-                      <span className="font-mono text-success">{afterPct.toFixed(1)}%</span>
+                      <span className="text-text-muted">{t('hero.afterCleaned')}</span>
+                      <span className="font-mono text-success">{formatPercent(afterPct, 1)}</span>
                     </div>
                     <div
                       role="progressbar"
-                      aria-label="Cleaned output completeness"
+                      aria-label={t('hero.afterCleaned')}
                       aria-valuemin={0}
                       aria-valuemax={100}
                       aria-valuenow={Math.round(afterPct)}
@@ -448,15 +451,15 @@ export function HeroOverviewPage({
               {/* 3. Cleaned / Quarantined / Excluded stacked bar */}
               <div className="space-y-2.5 pt-4 border-t border-border">
                 <div className="flex items-baseline justify-between gap-2">
-                  <p className="text-xs font-bold text-text-muted">Row outcomes</p>
+                  <p className="text-xs font-bold text-text-muted">{t('hero.rowOutcomes')}</p>
                   <span className="font-mono text-xs font-semibold text-text-muted tabular-nums">
-                    {totalRows} total
+                    {t('hero.totalRows', { count: formatNumber(totalRows) })}
                   </span>
                 </div>
 
                 <div
                   role="img"
-                  aria-label={`Row split: ${cleanCount} cleaned (${cleanPct.toFixed(0)}%), ${quarantinedCount} quarantined (${quarantinedPct.toFixed(0)}%), ${excludedCount} excluded (${excludedPct.toFixed(0)}%)`}
+                  aria-label={`${t('status.cleaned')} ${formatNumber(cleanCount)} (${formatPercent(cleanPct, 0)}), ${t('status.quarantined')} ${formatNumber(quarantinedCount)} (${formatPercent(quarantinedPct, 0)}), ${t('status.excluded')} ${formatNumber(excludedCount)} (${formatPercent(excludedPct, 0)})`}
                   className="flex h-3.5 w-full rounded-full overflow-hidden bg-surface border border-border"
                 >
                   {cleanCount > 0 && (
@@ -482,15 +485,15 @@ export function HeroOverviewPage({
                 <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs font-semibold tabular-nums">
                   <span className="inline-flex items-center gap-1.5 text-text">
                     <span className="h-2.5 w-2.5 rounded-full bg-success shrink-0" aria-hidden="true" />
-                    Cleaned <strong className="font-mono">{cleanCount}</strong>
+                    {t('status.cleaned')} <strong className="font-mono">{formatNumber(cleanCount)}</strong>
                   </span>
                   <span className="inline-flex items-center gap-1.5 text-text">
                     <span className="h-2.5 w-2.5 rounded-full bg-attention shrink-0" aria-hidden="true" />
-                    Quarantined <strong className="font-mono">{quarantinedCount}</strong>
+                    {t('status.quarantined')} <strong className="font-mono">{formatNumber(quarantinedCount)}</strong>
                   </span>
                   <span className="inline-flex items-center gap-1.5 text-text-muted">
                     <span className="h-2.5 w-2.5 rounded-full bg-text-muted/50 shrink-0" aria-hidden="true" />
-                    Excluded <strong className="font-mono">{excludedCount}</strong>
+                    {t('status.excluded')} <strong className="font-mono">{formatNumber(excludedCount)}</strong>
                   </span>
                 </div>
               </div>
@@ -501,9 +504,28 @@ export function HeroOverviewPage({
 
       {/* Minimal 3-Pillar Product Review Strip */}
       <section className="grid md:grid-cols-3 gap-5">
-        {PRODUCT_PILLARS.map((pillar) => (
+        {[
+          {
+            index: '01.',
+            colorClass: 'text-primary',
+            title: t('hero.pillar1Title'),
+            detail: t('hero.pillar1Detail'),
+          },
+          {
+            index: '02.',
+            colorClass: 'text-success',
+            title: t('hero.pillar2Title'),
+            detail: t('hero.pillar2Detail'),
+          },
+          {
+            index: '03.',
+            colorClass: 'text-attention',
+            title: t('hero.pillar3Title'),
+            detail: t('hero.pillar3Detail'),
+          },
+        ].map((pillar) => (
           <div
-            key={pillar.title}
+            key={pillar.index}
             className="glass-panel rounded-3xl p-7 sm:p-8 space-y-2.5"
           >
             <p className={`font-mono text-sm font-bold ${pillar.colorClass}`}>

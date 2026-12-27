@@ -355,7 +355,7 @@ function CleaningProgressDonut({
               role={token ? 'button' : undefined}
               aria-label={`${bucket.label}: ${bucket.count} rows (${bucket.percentage.toFixed(1)}%)`}
               className={`transition-all duration-300 origin-center ${
-                token ? 'cursor-pointer hover:stroke-[32px] focus:outline-none' : ''
+                token ? 'cursor-pointer hover:stroke-[32px] focus-visible:outline-[3px] focus-visible:outline-offset-2 focus-visible:outline-[#1a73e8]' : ''
               }`}
               onClick={() => {
                 if (token && onSelect) onSelect(token);

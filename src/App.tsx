@@ -24,11 +24,13 @@ import {
 import { HeroOverviewPage } from './components/HeroOverviewPage';
 import { LineageModal } from './components/LineageModal';
 import { PipelineStepper } from './components/PipelineStepper';
+import { LanguageToggle } from './components/LanguageToggle';
 import { ProfileAndSchemaView } from './components/ProfileAndSchemaView';
 import { RulesView } from './components/RulesView';
 import { SessionManagerModal } from './components/SessionManagerModal';
 import { ThemeToggle } from './components/ThemeToggle';
 import { UploadStage } from './components/UploadStage';
+import { useI18n } from './i18n/I18nContext';
 import { SAMPLE_DATASETS, type SampleDatasetDef } from './data/samples';
 import type {
   AuditEvent,
@@ -96,6 +98,7 @@ const NAV_TABS: Array<{ id: WorkspaceTab; label: string }> = [
 ];
 
 export default function App() {
+  const { t, formatNumber } = useI18n();
   const [isDark, setIsDark] = useState<boolean>(() =>
     typeof document !== 'undefined'
       ? document.documentElement.classList.contains('dark')
@@ -1219,9 +1222,14 @@ export default function App() {
 
   return (
     <div className="ambient-canvas isolate min-h-screen flex flex-col">
+      {/* WCAG AA Skip Link */}
+      <a href="#main-content" className="skip-link no-print">
+        {t('a11y.skipToMain')}
+      </a>
+
       {/* Sticky Single-Row Top Bar */}
       <header className="sticky top-0 z-40 px-4 sm:px-6 pt-3 sm:pt-4 no-print">
-        <div className="glass-nav mx-auto max-w-[1380px] rounded-2xl px-4 sm:px-6 py-3 flex items-center justify-between gap-4 sm:gap-8">
+        <div className="glass-nav mx-auto max-w-[1380px] rounded-2xl px-4 sm:px-6 py-3 flex items-center justify-between gap-3 sm:gap-6">
           {/* Zone 1: Brand Wordmark (single element) */}
           <button
             type="button"
@@ -1233,40 +1241,43 @@ export default function App() {
 
           {/* Zone 2: Concise single-line navigation links */}
           <nav
-            aria-label="Primary workspace navigation"
-            className="hidden md:flex items-center gap-1.5 lg:gap-2 overflow-visible"
+            aria-label={t('a11y.primaryNav')}
+            className="hidden md:flex items-center gap-1 lg:gap-1.5 overflow-visible"
           >
             {NAV_TABS.map((tab) => {
               const active = activeTab === tab.id;
+              const localizedLabel = t(`nav.${tab.id}` as const);
               return (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`rounded-xl px-4 py-2 text-sm font-bold transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                  aria-current={active ? 'page' : undefined}
+                  className={`rounded-xl px-3.5 py-2 text-sm font-bold transition-all duration-150 cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
                     active
                       ? 'bg-primary text-on-primary shadow-sm'
                       : 'text-text-muted hover:text-text hover:bg-surface'
                   }`}
                 >
-                  {tab.label}
-                  {tab.id === 'data' && quarantineCount > 0 ? ` (${quarantineCount})` : ''}
+                  {localizedLabel}
+                  {tab.id === 'data' && quarantineCount > 0 ? ` (${formatNumber(quarantineCount)})` : ''}
                 </button>
               );
             })}
           </nav>
 
-          {/* Zone 3: Quick Power-User Actions & Theme Toggle */}
+          {/* Zone 3: Language, Quick Power-User Actions & Theme Toggle */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <LanguageToggle />
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
-              aria-label="Open command palette"
-              title="Command Palette (Ctrl+K / Cmd+K)"
+              aria-label={t('header.commandsAria')}
+              title={`${t('header.commands')} (Ctrl+K / Cmd+K)`}
               className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-surface hover:bg-surface-strong px-2.5 sm:px-3 py-2 text-xs font-bold text-text-muted hover:text-text transition-colors cursor-pointer whitespace-nowrap"
             >
               <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden lg:inline">Commands</span>
+              <span className="hidden lg:inline">{t('header.commands')}</span>
               <kbd className="hidden xl:inline rounded border border-border px-1 py-0.5 text-[10px] font-mono">
                 ⌘K
               </kbd>
@@ -1274,28 +1285,28 @@ export default function App() {
             <button
               type="button"
               onClick={() => setSessionManagerOpen(true)}
-              aria-label="Open local session manager"
-              title="Local Sessions & Storage"
+              aria-label={t('header.sessionsAria')}
+              title={t('header.sessions')}
               className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-surface hover:bg-surface-strong px-2.5 py-2 text-xs font-bold text-text-muted hover:text-text transition-colors cursor-pointer whitespace-nowrap"
             >
               <Database className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden xl:inline">Sessions</span>
+              <span className="hidden xl:inline">{t('header.sessions')}</span>
             </button>
             <button
               type="button"
               onClick={handleStartTour}
-              aria-label="Start Tour"
-              title="Start guided walkthrough"
+              aria-label={t('header.tourAria')}
+              title={t('header.tour')}
               className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-border bg-surface hover:bg-surface-strong px-2.5 py-2 text-xs font-bold text-text-muted hover:text-text transition-colors cursor-pointer whitespace-nowrap"
             >
               <Compass className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden xl:inline">Tour</span>
+              <span className="hidden xl:inline">{t('header.tour')}</span>
             </button>
             <button
               type="button"
               onClick={() => setShortcutsOpen(true)}
-              aria-label="Keyboard shortcuts"
-              title="Keyboard shortcuts (?)"
+              aria-label={t('header.shortcutsAria')}
+              title={`${t('header.shortcutsAria')} (?)`}
               className="hidden sm:inline-flex items-center justify-center rounded-xl border border-border bg-surface hover:bg-surface-strong px-2.5 py-2 text-xs font-mono font-bold text-text-muted hover:text-text transition-colors cursor-pointer"
             >
               <Keyboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -1306,24 +1317,26 @@ export default function App() {
 
         {/* Compact mobile navigation row */}
         <nav
-          aria-label="Mobile navigation"
+          aria-label={t('a11y.mobileNav')}
           className="md:hidden glass-nav mx-auto mt-2 max-w-[1380px] rounded-xl p-1.5 flex items-center gap-1 overflow-x-auto"
         >
           {NAV_TABS.map((tab) => {
             const active = activeTab === tab.id;
+            const localizedLabel = t(`nav.${tab.id}` as const);
             return (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
+                aria-current={active ? 'page' : undefined}
                 className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   active
                     ? 'bg-primary text-on-primary'
                     : 'text-text-muted hover:text-text'
                 }`}
               >
-                {tab.label}
-                {tab.id === 'data' && quarantineCount > 0 ? ` (${quarantineCount})` : ''}
+                {localizedLabel}
+                {tab.id === 'data' && quarantineCount > 0 ? ` (${formatNumber(quarantineCount)})` : ''}
               </button>
             );
           })}
@@ -1331,7 +1344,11 @@ export default function App() {
       </header>
 
       {/* Main Content Container */}
-      <main className="relative z-10 flex-1 mx-auto w-full max-w-[1380px] px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="relative z-10 flex-1 mx-auto w-full max-w-[1380px] px-4 sm:px-6 py-6 sm:py-8 space-y-6 focus:outline-none"
+      >
         {activeTab !== 'home' && (
           <div className="no-print">
             <PipelineStepper
@@ -1349,10 +1366,10 @@ export default function App() {
           >
             <span className="inline-flex items-center gap-2">
               <FlaskConical className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>Synthetic Demo Data · {dataset?.fileName}</span>
+              <span>{t('status.syntheticDemo')} · {dataset?.fileName}</span>
             </span>
             <span className="font-medium opacity-85">
-              100% fake in-memory records preserved locally for testing
+              {t('state.demoBannerNote')}
             </span>
           </div>
         )}
@@ -1493,10 +1510,10 @@ export default function App() {
       <footer className="relative z-10 px-4 sm:px-6 pb-8 pt-2 no-print">
         <div className="mx-auto max-w-[1380px] border-t border-border pt-5 flex flex-wrap items-center justify-between gap-3 text-xs text-text-muted">
           <p className="font-semibold text-text">
-            CleanData · Clean Data. Transparent Decisions. Trustworthy Insights.
+            {t('footer.tagline')}
           </p>
           <p>
-            Public Dataset Cleaning &amp; Provenance Pipeline · All processing stays in your browser
+            {t('footer.localNote')}
           </p>
         </div>
       </footer>

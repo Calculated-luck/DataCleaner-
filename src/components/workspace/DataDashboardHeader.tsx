@@ -11,8 +11,8 @@ import {
   Lock,
   ShieldCheck,
 } from 'lucide-react';
+import { useI18n } from '../../i18n/I18nContext';
 import type { PreservedDataset } from '../../types/pipeline';
-import { formatBytes } from '../../utils/fileParser';
 import type {
   CleanedStateComparisonReport,
   DataDashboardSummary,
@@ -43,11 +43,11 @@ export function DataDashboardHeader({
   onScopeViewChange,
   onOpenComparisonDrawer,
 }: DataDashboardHeaderProps) {
+  const { t, formatNumber, formatBytes } = useI18n();
   const [showFormulaBreakdown, setShowFormulaBreakdown] = useState(false);
 
   // File extension & icon
   const isExcel = dataset.fileExtension === 'xlsx' || dataset.fileExtension === 'xls';
-  const sizeFormatted = formatBytes(dataset.fileSizeBytes);
 
   // Quality score grade styling
   const score = qualityScore?.overallScore ?? 0;
@@ -89,23 +89,23 @@ export function DataDashboardHeader({
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white truncate">
+              <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white truncate">
                 {dataset.fileName}
-              </h1>
+              </h2>
               <span className="text-xs uppercase font-bold tracking-wider px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
                 .{dataset.fileExtension}
               </span>
               <span className="inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
                 <Lock className="h-3 w-3" aria-hidden="true" />
-                <span>Preserved · Read-Only</span>
+                <span>{t('status.preservedReadOnly')}</span>
               </span>
             </div>
             <div className="flex items-center gap-3 mt-1 text-xs text-slate-600 dark:text-slate-400 flex-wrap tabular-nums">
-              <span>{sizeFormatted}</span>
+              <span>{formatBytes(dataset.fileSizeBytes)}</span>
               <span>·</span>
-              <span>{dataset.rows.length.toLocaleString()} rows</span>
+              <span>{formatNumber(dataset.rows.length)} {t('kpi.totalRows').toLowerCase()}</span>
               <span>·</span>
-              <span>{dataset.headers.length} columns</span>
+              <span>{formatNumber(dataset.headers.length)} {t('kpi.totalColumns').toLowerCase()}</span>
               {dataset.sheetName && (
                 <>
                   <span>·</span>
@@ -120,7 +120,7 @@ export function DataDashboardHeader({
           <ChecksumChip sha256={dataset.sha256} />
           <StatusBadge
             status={schemaBadgeVariant}
-            label={`Schema: ${schemaStatus}`}
+            label={t('kpi.schemaStatus', { status: schemaStatus })}
             size="sm"
           />
           {onOpenComparisonDrawer && (
@@ -129,7 +129,7 @@ export function DataDashboardHeader({
               onClick={onOpenComparisonDrawer}
               className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
             >
-              Compare Versions
+              {t('kpi.compareSchema')}
             </button>
           )}
         </div>
@@ -155,12 +155,12 @@ export function DataDashboardHeader({
 
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
-                  Data Quality Score
-                </h2>
+                <h3 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
+                  {t('kpi.qualityScore')}
+                </h3>
                 <StatusBadge
                   status={score >= 80 ? 'success' : 'warning'}
-                  label={score >= 80 ? 'High Quality' : 'Review Recommended'}
+                  label={score >= 80 ? t('status.complete') : t('status.needsAttention')}
                   size="sm"
                 />
               </div>

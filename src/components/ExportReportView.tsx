@@ -11,6 +11,7 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
+import { useI18n } from '../i18n/I18nContext';
 import type {
   AuditEvent,
   PipelineRunSummary,
@@ -57,6 +58,7 @@ export function ExportReportView({
   preservationWarning = null,
   onNotify,
 }: ExportReportViewProps) {
+  const { t, formatNumber, formatBytes: fmtBytes } = useI18n();
   const baseName = sanitizeDownloadBaseName(dataset.fileName);
   const [copiedId, setCopiedId] = useState<'csv' | 'md' | null>(null);
 
@@ -221,8 +223,8 @@ export function ExportReportView({
     <div className="space-y-8 animate-glass-in">
       <PageHeader
         className="no-print"
-        title="Export trustworthy outputs"
-        description="Export formula-safe cleaned data, quarantined rows, verification manifests, and printable HTML audit reports."
+        title={t('export.title')}
+        description={t('export.description')}
         actions={
           <Button variant="secondary" onClick={() => window.print()}>
             <Printer className="h-4 w-4" aria-hidden="true" />
@@ -236,7 +238,7 @@ export function ExportReportView({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
             <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
-              Formula-safe export settings
+              {t('export.settingsTitle')}
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-300">
               Applies to cleaned and quarantine downloads. Neutralizes leading <span className="font-mono">= + - @ \t \r</span> spreadsheet formula vectors.
@@ -256,7 +258,12 @@ export function ExportReportView({
             )}
             <span>
               {formulaSafe
-                ? `${cleanedExport.sanitizedCellCount} formula cell${cleanedExport.sanitizedCellCount === 1 ? '' : 's'} sanitized`
+                ? t(
+                    cleanedExport.sanitizedCellCount === 1
+                      ? 'export.sanitizedCountOne'
+                      : 'export.sanitizedCount',
+                    { count: formatNumber(cleanedExport.sanitizedCellCount) }
+                  )
                 : 'Formula escaping OFF'}
             </span>
           </span>
@@ -388,13 +395,13 @@ export function ExportReportView({
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-teal-700 dark:text-teal-300">
               <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
-              <span>Ready for analysis</span>
+              <span>{t('export.cleanedBadge')}</span>
             </div>
             <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
-              Cleaned dataset
+              {t('export.cleanedTitle')}
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-300 tabular-nums">
-              {cleanedRows.length} validated rows with original <span className="font-mono">source_row</span> trace IDs.
+              {t('export.cleanedDesc', { count: formatNumber(cleanedRows.length) })}
             </p>
           </div>
           <div className="flex flex-wrap gap-2.5">
@@ -436,13 +443,13 @@ export function ExportReportView({
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
               <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
-              <span>Flagged for review</span>
+              <span>{t('export.quarantineBadge')}</span>
             </div>
             <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
-              Quarantine file
+              {t('export.quarantineTitle')}
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-300 tabular-nums">
-              {quarantinedRows.length} uncertain or invalid rows with reason codes and explanations.
+              {t('export.quarantineDesc', { count: formatNumber(quarantinedRows.length) })}
             </p>
           </div>
           <div className="flex flex-wrap gap-2.5">
@@ -470,13 +477,13 @@ export function ExportReportView({
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-sky-700 dark:text-sky-300">
               <FileJson className="h-4 w-4" aria-hidden="true" />
-              <span>Row-level provenance</span>
+              <span>{t('export.auditBadge')}</span>
             </div>
             <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
-              Audit trail
+              {t('export.auditTitle')}
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-300 tabular-nums">
-              {auditEvents.length} logged rule transformations and human review actions.
+              {t('export.auditDesc', { count: formatNumber(auditEvents.length) })}
             </p>
           </div>
           <div className="flex flex-wrap gap-2.5">
@@ -504,13 +511,13 @@ export function ExportReportView({
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-teal-700 dark:text-teal-300">
               <FileText className="h-4 w-4" aria-hidden="true" />
-              <span>Reproducible evidence report</span>
+              <span>{t('export.reportBadge')}</span>
             </div>
             <h2 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
-              Audit report &amp; verification manifest
+              {t('export.reportTitle')}
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-300">
-              Includes SHA-256 input/output checksums, sanitized-cell counts, rule version {run.ruleVersion}, quarantine summary, and XSS-safe HTML export.
+              {fmtBytes(cleanedExport.byteSize)} · {t('export.previewMeta', { size: fmtBytes(cleanedExport.byteSize), rows: formatNumber(cleanedExport.rowCount) })} · {run.ruleVersion}
             </p>
           </div>
           <div className="flex flex-wrap gap-2.5">
@@ -520,7 +527,7 @@ export function ExportReportView({
               className="g-hover-ring inline-flex items-center gap-2 rounded-xl bg-slate-950 text-white dark:bg-white dark:text-slate-950 px-4 py-2.5 text-sm font-bold hover:opacity-95 cursor-pointer whitespace-nowrap"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
-              HTML audit report
+              {t('export.downloadHtml')}
             </button>
             <button
               type="button"
@@ -528,7 +535,7 @@ export function ExportReportView({
               className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-teal-800 dark:text-teal-200 hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >
               <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-              verification-manifest.json
+              {t('export.downloadManifest')}
             </button>
             <button
               type="button"
@@ -536,7 +543,7 @@ export function ExportReportView({
               className="g-hover-ring g-hover-ring-sm glass-subtle inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-slate-900 dark:text-white hover:bg-white/80 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
             >
               <Download className="h-4 w-4" aria-hidden="true" />
-              Markdown (.md)
+              {t('export.downloadMarkdown')}
             </button>
             <button
               type="button"
