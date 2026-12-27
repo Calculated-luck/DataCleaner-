@@ -23,6 +23,8 @@ import {
   validateAndCompileFilter,
   verifyPreservedReadOnly,
 } from './accessAndSafetyGuards';
+import { buildIssueAnnotations } from './issueHighlightingService';
+import type { CellIssueAnnotation, IssueSeverityRollup } from './profilingTypes';
 import type {
   BoundedSliceOptions,
   BoundedSliceResult,
@@ -951,13 +953,42 @@ export async function queryDatasetTable(
 
   const page = Math.floor(effectiveOffset / pageSize) + 1;
 
+  let issueRollup: IssueSeverityRollup | undefined;
+  let finalRows: TableQueryRow[] = rows;
+
+  if (queryParams.includeIssues === true) {
+    const issuePayload = await buildIssueAnnotations(datasetRef, {
+      ...queryParams.issueOptions,
+      scopeView: core.scopeView,
+      authContext: queryParams.authContext,
+      redactionPolicy: queryParams.redactionPolicy,
+      auditLogger: queryParams.auditLogger,
+      signal: queryParams.signal,
+      timeoutMs: Math.max(50, core.deadlineMs - Date.now()),
+    });
+    const projectedSet = new Set(core.projectedColumns);
+    const byRowIdx = new Map<number, CellIssueAnnotation[]>();
+    for (const ann of issuePayload.annotations) {
+      if (ann.columnName === '*' || projectedSet.has(ann.columnName)) {
+        const list = byRowIdx.get(ann.rowIndex) ?? [];
+        list.push(ann);
+        byRowIdx.set(ann.rowIndex, list);
+      }
+    }
+    finalRows = rows.map((r) => ({
+      ...r,
+      cellIssues: byRowIdx.get(r.originalRowIndex) ?? [],
+    }));
+    issueRollup = issuePayload.rollup;
+  }
+
   return {
     scopeView: core.scopeView,
     snapshotVersion: core.snapshotVersion,
     checksumSha256: core.checksumSha256,
     projectedColumns: core.projectedColumns,
     availableColumns: core.availableColumns,
-    rows,
+    rows: finalRows,
     totalCount: core.inScopeRows.length,
     filteredCount: core.filteredSortedRows.length,
     page,
@@ -968,6 +999,7 @@ export async function queryDatasetTable(
     nextCursor,
     facets: core.facets,
     durationMs: Math.max(0, Date.now() - core.startMs),
+    ...(issueRollup ? { issueRollup } : {}),
   };
 }
 

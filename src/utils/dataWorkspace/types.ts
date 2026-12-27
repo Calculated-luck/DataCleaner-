@@ -14,6 +14,11 @@ import type { HistoryIntegrityReport, RuleHistoryService } from '../rulesEngine'
 import type { RuleConfigService } from '../rulesEngine/ruleConfigService';
 import type { RedactionPolicy, RuleConfig, RuleScope } from '../rulesEngine/types';
 import type { PipelineVisualizationPayload, SchemaComparisonStatus } from '../visualizationSelector';
+import type {
+  CellIssueAnnotation,
+  IssueHighlightingOptions,
+  IssueSeverityRollup,
+} from './profilingTypes';
 
 // ---------------------------------------------------------------------------
 // 1. Access, Auth & Typed Error Contracts
@@ -461,6 +466,9 @@ export interface TableQueryParams {
   logger?: EventLogger;
   redactionPolicy?: RedactionPolicy;
   redactSensitiveCells?: boolean;
+  /** Strictly optional, default-off opt-in to attach row/page issue annotations */
+  includeIssues?: boolean;
+  issueOptions?: IssueHighlightingOptions;
 }
 
 export interface CursorPayload {
@@ -494,6 +502,7 @@ export interface TableQueryRow {
   status: string;
   values: Readonly<Record<string, string>>;
   lineage: RowLineageMetadata;
+  cellIssues?: readonly CellIssueAnnotation[];
 }
 
 export interface TableFacetCounts {
@@ -525,6 +534,7 @@ export interface TableQueryResult {
   nextCursor: string | null;
   facets: TableFacetCounts;
   durationMs: number;
+  issueRollup?: IssueSeverityRollup;
 }
 
 export interface BoundedSliceOptions {

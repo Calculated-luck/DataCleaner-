@@ -62,19 +62,38 @@ import {
   type UndoRuleRunResult,
 } from './rulesEngine';
 import {
+  applyApprovedColumnCorrections,
+  buildIssueAnnotations,
   computeDatasetStatistics,
+  detectAndPlanTypeCorrections,
+  executePlannedTypeCorrections,
   getDataDashboardSummary,
+  profileDatasetColumns,
   queryDatasetTable,
+  recommendColumnCorrections,
   sliceDatasetRows,
   type BoundedSliceOptions,
   type BoundedSliceResult,
+  type ColumnCorrectionApprovalRequest,
+  type ColumnCorrectionApprovalResult,
+  type ColumnCorrectionContext,
+  type ColumnCorrectionRecommendation,
+  type ColumnProfileOptions,
+  type CorrectionRecommendationResult,
   type DashboardReadOptions,
   type DataDashboardResponse,
+  type DatasetColumnProfileReport,
   type DatasetStatisticsOptions,
   type DatasetStatisticsReport,
   type DataWorkspaceDatasetRef,
+  type IssueHighlightingContext,
+  type IssueHighlightingPayload,
   type TableQueryParams,
   type TableQueryResult,
+  type TypeCorrectionExecutionOptions,
+  type TypeCorrectionPlanItem,
+  type TypeCorrectionPlanReport,
+  type TypeDetectionOptions,
 } from './dataWorkspace';
 
 const NULL_TOKENS = new Set(['null', 'n/a', 'na', 'none', 'nil', 'nan', '??', '?', '--', 'missing', 'undefined']);
@@ -2650,6 +2669,66 @@ export async function sliceWorkspaceDatasetRows(
   return sliceDatasetRows(datasetRef, params, sliceOptions);
 }
 
+/**
+ * Thin typed adapter running read-only Deep Column Profiling for the Data Dashboard.
+ */
+export async function profileWorkspaceDatasetColumns(
+  datasetRef: DataWorkspaceDatasetRef,
+  options: ColumnProfileOptions
+): Promise<DatasetColumnProfileReport> {
+  return profileDatasetColumns(datasetRef, options);
+}
 
+/**
+ * Thin typed adapter building deterministic, PII-masked cell-level Issue Annotations.
+ */
+export async function buildWorkspaceIssueAnnotations(
+  datasetRef: DataWorkspaceDatasetRef,
+  context: IssueHighlightingContext = {}
+): Promise<IssueHighlightingPayload> {
+  return buildIssueAnnotations(datasetRef, context);
+}
 
+/**
+ * Thin typed adapter performing Semantic Type Detection & Correction Planning.
+ */
+export async function detectAndPlanWorkspaceTypeCorrections(
+  datasetRef: DataWorkspaceDatasetRef,
+  schemaOrOptions?: SchemaValidationContext | TypeDetectionOptions
+): Promise<TypeCorrectionPlanReport> {
+  return detectAndPlanTypeCorrections(datasetRef, schemaOrOptions);
+}
 
+/**
+ * Thin typed adapter executing explicitly approved type correction plan items safely.
+ */
+export async function executeWorkspaceTypeCorrections(
+  datasetRef: DataWorkspaceDatasetRef,
+  planItems: readonly TypeCorrectionPlanItem[],
+  executionContext: TypeCorrectionExecutionOptions
+): Promise<SafeExecutionResult> {
+  return executePlannedTypeCorrections(datasetRef, planItems, executionContext);
+}
+
+/**
+ * Thin typed adapter generating ranked, PII-safe per-column correction recommendations.
+ */
+export async function recommendWorkspaceColumnCorrections(
+  datasetRef: DataWorkspaceDatasetRef,
+  context: ColumnCorrectionContext
+): Promise<CorrectionRecommendationResult> {
+  return recommendColumnCorrections(datasetRef, context);
+}
+
+/**
+ * Thin typed adapter applying ONLY explicitly approved per-column correction recommendations.
+ */
+export async function applyWorkspaceColumnCorrections(
+  datasetRef: DataWorkspaceDatasetRef,
+  recommendationResultOrList:
+    | CorrectionRecommendationResult
+    | readonly ColumnCorrectionRecommendation[],
+  approvalRequest: ColumnCorrectionApprovalRequest
+): Promise<ColumnCorrectionApprovalResult> {
+  return applyApprovedColumnCorrections(datasetRef, recommendationResultOrList, approvalRequest);
+}
